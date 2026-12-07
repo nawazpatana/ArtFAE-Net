@@ -265,12 +265,19 @@ the provider, `ICON_LLM_PROVIDER` (environment, else `.streamlit/secrets.toml`):
 
 The image is re-encoded as JPEG (at most 1568 px, without EXIF). Neither Gemini nor Ollama has a citations API, so
 the sources go into the prompt as numbered documents and the model must end every factual sentence with `[n]`, and
-every sentence about what is only visible in the image with `[image]` (shown as "seen in the image", not a link);
-it must never cite a document for something only visible. The app turns valid numbers into links, drops numbers
+every sentence about what is only visible in the image with `[image]` (shown as "AI description of the image (not
+verified)", not a link); it must never cite a document for something only visible. `[image]` sentences are
+pre-iconographic: they may describe people, objects, poses, setting and light ("a woman holds an infant on her
+lap") but must not name figures, saints, stories, subjects or symbols ("the Virgin Mary", "the Magi"); such an
+identification needs a document citation. The app turns valid numbers into links, drops numbers
 that name no document, and shows sentences with neither in grey. A citation covers only the sentence it ends.
 Two post-checks (heuristic, `iconography.check_segments`) follow: a sentence citing the Level 1 description for
 more than it contains (palette, brightness, contrast, warm/cool shares, the one-line description, the emotion
-estimates) loses that citation and is marked "seen in the image"; and a sentence that turns the emotion estimates
+estimates) loses that citation and is marked as AI description; a colour name counts only if Level 1 names that
+colour (Level 1 gives an approximate name next to each palette hex code, `visual.colour_name`); an `[image]`
+sentence without a citation that names a figure or subject (a capitalised depicts / main subject / Iconclass /
+museum subject term from the sources, a known iconographic name such as Virgin, Christ, Saint, Magi, angel, halo,
+or any other proper name) loses the marker and is shown grey; and a sentence that turns the emotion estimates
 into what viewers feel or experience gets a note that they are the model's estimate of how ArtEmis annotators would
 respond (the prompt asks for that wording). The checks cover the Level 1 description only: a sentence that cites
 WikiArt, Wikidata, Wikipedia or a museum record for something those do not say is not detected, so the drafts are

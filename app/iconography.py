@@ -20,7 +20,8 @@ No Streamlit, no torch: the app calls these functions and owns caching, session 
               The sources go into the prompt as numbered documents and the model must end each factual sentence
               with [n] citations, or [image] for what is only visible; parse_cited() turns them into links and marks
               passages without either. check_segments() then re-marks a sentence that cites the Level 1 description
-              for more than it contains as [image], and flags emotion estimates worded as viewers' feelings.
+              for more than it contains as [image], shows an [image] sentence that names a figure or subject as
+              uncited, and flags emotion estimates worded as viewers' feelings.
 
 Network calls happen only inside gather_sources() and analyse(), and the app calls them only after the user ticks
 the opt-in box.
@@ -55,7 +56,7 @@ GEMINI_MODEL = "gemini-3.6-flash"  # stable Flash, multimodal (ai.google.dev mod
 OLLAMA_MODEL = "qwen2.5vl"
 OLLAMA_URL = "http://localhost:11434"
 MAX_OUTPUT_TOKENS = 8192   # Gemini counts thinking tokens against this
-PROMPT_VERSION = "2026-12-07.2"  # bump when SYSTEM, the task texts or parsing change: old cached answers are not reused
+PROMPT_VERSION = "2026-12-07.3"  # bump when SYSTEM, the task texts or parsing change: old cached answers are not reused
 ANSWER_CACHE_MAX = 256           # model answers kept in memory (this process only; never written to disk)
 SOURCE_CACHE_MAX = 256           # complete source lookups kept in memory, per artwork (same rules as the answers)
 THINKING_LEVEL = "LOW"           # Gemini thinking: lower latency (MINIMAL / LOW / MEDIUM / HIGH)
@@ -449,9 +450,13 @@ date, a place, a patron, a story, a symbol's meaning) that no document states, h
 be. End every sentence that states a fact from a document with the number of each document it comes from in square \
 brackets, for example [1] or [2][3]; use only the document numbers given, and cite a document only for what that \
 document itself says. When a sentence describes something you can only see in the image (figures, poses, gestures, \
-objects, setting), end it with [image] instead, written exactly so in every language; never cite a document for \
-something that is only visible. The Level 1 description contains only the palette, brightness, contrast, \
-warm/cool colour shares, a one-line visual description and the emotion estimates: cite it only for those. Its \
+objects, setting, light), end it with [image] instead, written exactly so in every language; never cite a document \
+for something that is only visible. [image] sentences are pre-iconographic: describe only what is visible, for \
+example "a woman holds an infant on her lap", and never name figures, saints, stories, subjects or symbols in them \
+(such as the Virgin Mary, the Christ Child, Saint Joseph or the Magi); any such identification must cite a document \
+that states it. The Level 1 description contains only the palette (hex codes with approximate colour names), \
+brightness, contrast, warm/cool colour shares, a one-line visual description and the emotion estimates: cite it only \
+for those, and for colour names only those it lists. Its \
 emotion percentages are the emotion model's estimate of how ArtEmis annotators would respond: always describe them \
 that way, never as what viewers feel, experience or perceive. If the documents do not support a point, write that \
 the sources do not say. Plain prose: no headings, lists, bold or links, except the section markers."""
@@ -596,13 +601,22 @@ measurements measurement attribute attributes visual description described descr
 display displayed features feature exhibits exhibit has have presents present level emotion emotions emotional
 expressional qualities quality estimate estimates estimated estimation model models predicted prediction predicts
 annotator annotators artemis respond responses response would reaction reactions distribution followed next highest
-lower higher strongest top rank ranked ranks second third red reds green greens blue blues yellow yellows orange
-oranges purple purples violet brown browns brownish reddish bluish greenish yellowish black blacks white whites grey
-greys gray grays gold golden ochre beige cream pink teal amusement awe contentment excitement anger disgust fear
+lower higher strongest top rank ranked ranks second third amusement awe contentment excitement anger disgust fear
 sadness something else noticeable slightly somewhat fairly relatively rather strongly strong weak weakly consist consists consisting comprise comprises including include includes contain
 contains containing specific particular respectively combined together range ranges ranging indicate indicates
 indicated indicating suggest suggests suggested reveal reveals revealed according based result results report reports
 reported note notes noted analysis analyses predict""".split())
+# colour words, by base name: allowed in a sentence citing Level 1 only if Level 1 names that colour (visual.colour_name)
+_COLOUR_BASE = {w: b for b, forms in {
+    "red": "red reds reddish crimson scarlet maroon", "orange": "orange oranges orangish",
+    "yellow": "yellow yellows yellowish gold golden ochre beige cream", "green": "green greens greenish olive",
+    "blue": "blue blues bluish navy teal cyan turquoise", "purple": "purple purples purplish violet",
+    "magenta": "magenta pink pinks pinkish", "brown": "brown browns brownish tan umber sienna",
+    "black": "black blacks blackish", "white": "white whites whitish", "grey": "grey greys greyish gray grays grayish",
+}.items() for w in forms.split()}
+_ZH_COLOUR = {"紅": "red", "橙": "orange", "橘": "orange", "黃": "yellow", "金": "yellow", "綠": "green", "藍": "blue",
+              "青": "blue", "紫": "purple", "粉": "magenta", "褐": "brown", "棕": "brown", "咖啡": "brown", "黑": "black",
+              "白": "white", "灰": "grey"}
 _ABSENCE = re.compile(r"(do(es)? not (say|state|mention|specify|identify|describe|give|record|indicate)|"
                       r"sources? (do(es)? not|don't|say nothing)|not (stated|mentioned|recorded) in|no (document|source)|"
                       r"cannot be established|來源(並)?未|文件(並)?未|資料(並)?未|未(提及|說明|記載|指出))", re.I)
@@ -635,8 +649,13 @@ def beyond_level1(text: str, level1: str) -> bool:
     """True when a sentence states more than Level 1 contains (palette, brightness, contrast, warm/cool shares, the
     one-line description, emotion estimates): two or more content words outside that vocabulary (English), or six or
     more Chinese characters left after removing it (Traditional Chinese)."""
+    l1_colours = {_COLOUR_BASE[w] for w in re.findall(r"[a-z]+", level1.lower()) if w in _COLOUR_BASE}
     if re.search(r"[一-鿿]", text):
+        if any(c in text and base not in l1_colours for c, base in _ZH_COLOUR.items()):
+            return True  # a colour Level 1 does not name: the model's own description
         rest = re.sub(r"[0-9.,%#A-Fa-f]+|[^一-鿿]", "", text)
+        for t in _ZH_COLOUR:
+            rest = rest.replace(t, "")
         for t in sorted(_ZH_L1, key=len, reverse=True):
             rest = rest.replace(t, "")
         return len(rest) >= 6
@@ -648,13 +667,51 @@ def beyond_level1(text: str, level1: str) -> bool:
     framing = {"viewer", "viewers", "audience", "audiences", "feel", "feels", "experience", "experiences", "evoke",
                "evokes", "perceive", "people", "spectators", "observers"}  # judged by emotion_framing() instead
     words = {w for w in re.findall(r"[a-z]+", text.lower()) if len(w) >= 3}
-    return len({w for w in words - framing if not supported(w)}) >= 2
+    if any(_COLOUR_BASE[w] not in l1_colours for w in words if w in _COLOUR_BASE):
+        return True  # a colour Level 1 does not name: the model's own description
+    return len({w for w in words - framing if not supported(w) and w not in _COLOUR_BASE}) >= 2
+
+
+_ICON_WORDS_EN = re.compile(
+    r"\b(virgin|madonna|christ|jesus|saints?|st\.|magi|magus|apostles?|evangelists?|angels?|archangels?|cherubs?|"
+    r"cherubim|putt[io]|halos?|haloes|nimbus|god|holy|trinity|annunciation|nativity|adoration|crucifixion|"
+    r"resurrection|pietà|pieta|venus|apollo|cupid|mercury|jupiter|zeus|athena|minerva|diana|hercules|bacchus|"
+    r"dionysus|nymphs?|satyrs?|buddha|bodhisattva)\b", re.I)
+_ICON_WORDS_ZH = re.compile(r"聖母|瑪利亞|馬利亞|基督|耶穌|聖子|聖嬰|聖家|約瑟|博士|三賢|三王|聖人|聖徒|使徒|天使|"
+                            r"光環|光輪|上帝|天主|維納斯|阿波羅|邱比特|丘比特|佛陀|菩薩|聖[一-鿿]")
+_CAPS_OK = {"I", "AI", "ArtEmis", "Level", "CLIP"}
+
+
+def named_terms(docs: list) -> list:
+    """The sources' named figures and subjects: depicts / main subject / Iconclass / museum subject terms whose label
+    is capitalised (a proper name such as "Biblical Magi" or "Mary"; lower-case labels such as "ox" are objects)."""
+    out = []
+    for d in docs:
+        for slug, value in d.facts:
+            if slug in ("depicts", "main_subject", "iconclass", "museum_subjects"):
+                out += [t.strip() for t in re.split(r"[;,]", value) if len(t.strip()) >= 3 and t.strip()[0].isupper()]
+    return out
+
+
+def names_a_figure(text: str, terms: list) -> bool:
+    """True when a sentence names a figure, saint, story, subject or symbol: a term from named_terms(), a known
+    iconographic name, or a proper name (a capitalised word that does not start the sentence)."""
+    t = text.strip()
+    if any(re.search(r"(?<!\w)" + re.escape(x) + r"(?!\w)", t, re.I) for x in terms):
+        return True
+    if _ICON_WORDS_EN.search(t) or _ICON_WORDS_ZH.search(t):
+        return True
+    words = re.findall(r"[A-Za-z][\w'’-]*", t)
+    return any(w[0].isupper() and w not in _CAPS_OK for w in words[1:])
 
 
 def check_segments(segs: list, docs: list) -> list:
     """Post-checks, in place: a sentence citing the Level 1 description but stating more than it contains loses that
-    citation and is marked [image]; wording that turns the emotion estimates into viewers' feelings is flagged."""
+    citation and is marked [image]; an [image] sentence (no document cited) that names a figure, saint, story,
+    subject or symbol loses the marker and is shown uncited (identifications need a source); wording that turns the
+    emotion estimates into viewers' feelings is flagged."""
     l1 = next((i for i, d in enumerate(docs) if d.kind == "level1"), None)
+    terms = named_terms(docs)
     for s in segs:
         if s.label:
             continue
@@ -662,6 +719,9 @@ def check_segments(segs: list, docs: list) -> list:
             s.cites = [c for c in s.cites if c != l1]
             s.image = True
             s.flags.append("level1")
+        if s.image and not s.cites and names_a_figure(s.text, terms):
+            s.image = False
+            s.flags.append("named")
         if emotion_framing(s.text):
             s.flags.append("emotion")
     return segs

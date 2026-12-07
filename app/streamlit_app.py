@@ -656,7 +656,8 @@ def level1_text(r, V) -> str:
     a = dict(zip(inf.NAMES, r["attrs"]))
     order = sorted(range(len(EMOS)), key=lambda i: -r["probs"][i])
     return "\n".join([
-        "Palette (share of the image): " + ", ".join(f'{c["hex"]} {c["share"] * 100:.0f}%' for c in V["palette"]),
+        "Palette (share of the image; approximate colour names): "
+        + ", ".join(f'{c["hex"]} ({visual.colour_name(c["hex"])}) {c["share"] * 100:.0f}%' for c in V["palette"]),
         "Visual description: " + r["description"],
         "Visual attributes: " + "; ".join(f"{i18n.attribute('en', k)} {fmt_value(k, a[k])}" for k in KEY_ATTRS),
         "Expressional qualities (the emotion model's estimate of how ArtEmis annotators would respond): "
@@ -665,7 +666,8 @@ def level1_text(r, V) -> str:
 
 
 def cited_html(segments, docs) -> str:
-    """AI text with a numbered link after each cited passage, "seen in the image" after passages marked [image],
+    """AI text with a numbered link after each cited passage, "AI description of the image (not verified)" after
+    passages marked [image],
     a note after emotion estimates worded as viewers' feelings; passages with neither citation nor [image] are grey."""
     out = []
     for s in segments:
@@ -683,7 +685,8 @@ def cited_html(segments, docs) -> str:
                 for i in s.cites if i < len(docs))
             out.append(body + refs + seen + flag)
         else:
-            out.append(f'<span class="af-uncited" title="{ui.esc(tr("icon_ai_uncited"))}">{body}</span>' + flag)
+            tip = tr("icon_named_x") if "named" in getattr(s, "flags", []) else tr("icon_ai_uncited")
+            out.append(f'<span class="af-uncited" title="{ui.esc(tip)}">{body}</span>' + flag)
     return f'<div class="af-ai"><p>{"".join(out)}</p></div>'
 
 

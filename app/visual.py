@@ -67,6 +67,33 @@ def hex_to_rgb(code: str):
     return tuple(int(code[i:i + 2], 16) for i in (1, 3, 5))
 
 
+_HUES = [(15, "red"), (40, "orange"), (65, "yellow"), (90, "yellow-green"), (150, "green"), (195, "blue-green"),
+         (255, "blue"), (290, "purple"), (335, "magenta"), (360, "red")]
+
+
+def colour_name(code: str) -> str:
+    """Approximate English name of a palette colour from its HSL values, e.g. '#152A32' -> 'very dark blue'. Coarse
+    on purpose (lightness: very dark / dark / - / light / very light; greys; brown for dark orange-yellow hues), so
+    the Level 1 text can be cited for colour names."""
+    import colorsys
+    r, g, b = (v / 255 for v in hex_to_rgb(code))
+    h, light, sat = colorsys.rgb_to_hls(r, g, b)
+    chroma = max(r, g, b) - min(r, g, b)
+    shade = ("very dark" if light < 0.15 else "dark" if light < 0.35 else "" if light < 0.65 else
+             "light" if light < 0.85 else "very light")
+    if chroma < 0.06 or sat < 0.1:
+        base = "black" if light < 0.08 else "white" if light > 0.94 else "grey"
+        shade = "" if base in ("black", "white") else shade
+    else:
+        deg = h * 360
+        base = next(name for limit, name in _HUES if deg < limit)
+        if base in ("orange", "yellow") and light < 0.45:
+            base = "brown"
+        if sat < 0.3:
+            base = f"greyish {base}"
+    return f"{shade} {base}".strip()
+
+
 # ---------------------------------------------------------------- palette
 def downscaled(img: Image.Image, side: int = PALETTE_SIDE) -> np.ndarray:
     im = img.convert("RGB")

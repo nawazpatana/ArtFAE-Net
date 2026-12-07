@@ -6,6 +6,7 @@ request fails the test.
   artfae_demo/.venv/bin/python -m pytest tests/test_iconography.py -v
 """
 import ast
+import re
 import sys
 from html import escape
 from pathlib import Path
@@ -373,8 +374,10 @@ def test_gemini_unmatched_gets_only_unconfirmed_hypotheses(gemini):
     prompt = gemini.requests[0]["contents"][1]
     assert "not identified" in prompt and icon.L3 not in prompt and "[1] Level 1" in prompt
     assert a.unconfirmed and a.level3 == [] and [d.kind for d in docs] == ["level1"]
-    # "a saint" is not something Level 1 contains: the post-check moves the sentence from [1] to [image]
-    assert a.level2[0].cites == [] and a.level2[0].image and "level1" in a.level2[0].flags
+    # "a saint" is not something Level 1 contains (so not [1]), and naming a saint needs a source (so not [image]):
+    # the sentence is shown uncited
+    s0 = a.level2[0]
+    assert s0.cites == [] and not s0.image and s0.flags == ["level1", "named"]
 
 
 @pytest.mark.parametrize("raises, code", [(429, "rate"), (401, "auth"), (403, "auth"), (500, "busy"), (503, "busy"),
@@ -511,7 +514,8 @@ def test_real_client_429_page_shows_reason_and_template(gallery_app, monkeypatch
 
 
 # ---- [image] marker and the post-checks
-LEVEL1 = ("Palette (share of the image): #5A3B22 30%, #A0703C 22%, #2B1D14 18%\n"
+LEVEL1 = ("Palette (share of the image; approximate colour names): #5A3B22 (dark brown) 30%, #A0703C (brown) 22%, "
+          "#2B1D14 (very dark brown) 18%\n"
           "Visual description: A moderately bright image with high contrast and warm, muted colours.\n"
           "Visual attributes: Mean luminance 0.452; Mean saturation 0.310; Warm-colour share 52.3%; Cool-colour share 6.0%\n"
           "Expressional qualities (the emotion model's estimate of how ArtEmis annotators would respond): "
@@ -584,7 +588,69 @@ def test_prompt_states_the_image_and_emotion_rules():
                  "how ArtEmis annotators would respond", "never as what viewers feel, experience or perceive",
                  "cite it only for those"):
         assert rule in icon.SYSTEM, rule
-    assert icon.PROMPT_VERSION != "2026-12-07.1"  # bumped: answers cached under the old prompt are not reused
+    assert icon.PROMPT_VERSION not in ("2026-12-07.1", "2026-12-07.2")  # bumped: old cached answers are not reused
+    for rule in ("pre-iconographic", "a woman holds an infant on her lap", "never name figures, saints, stories, "
+                 "subjects or symbols", "for colour names only those it lists"):
+        assert rule in icon.SYSTEM, rule
+
+
+# ---- pre-iconographic [image] sentences and colour names
+PERUGINO_DOCS = [icon.Source("wikidata", "Wikidata Q3201480", "https://www.wikidata.org/wiki/Q3201480",
+                             "depicts: Biblical Magi; Joseph; ox", [("depicts", "Biblical Magi; Joseph; ox")]),
+                 icon.Source("level1", "Level 1", "", LEVEL1)]  # [1] Wikidata, [2] Level 1
+PERUGINO_L2 = ("In the image, a group of figures gathers around the Virgin Mary, who holds the Christ Child on her lap "
+               "beside Saint Joseph, under a wooden shelter near an ox. [image] An elderly man kneels reverently before "
+               "the child, while other elaborately dressed men stand nearby carrying vessels. [image] Above the scene, "
+               "light rays descend from a star in the sky. [image] This scene depicts the Biblical Magi engaged in the "
+               "adoration of the Magi, a classic subject of religious art.[1]")
+
+
+def test_perugino_image_sentences_that_name_figures_become_uncited():
+    segs = icon.check_segments(icon.split_levels(PERUGINO_L2, 2)[0], PERUGINO_DOCS)
+    got = [(s.text.strip()[:40], s.cites, s.image, "named" in s.flags) for s in segs]
+    assert got == [
+        ("In the image, a group of figures gathers", [], False, True),   # Virgin Mary, Christ Child, Saint Joseph
+        ("An elderly man kneels reverently before ", [], True, False),   # only what is visible
+        ("Above the scene, light rays descend from", [], True, False),   # a star is an object, not a symbol named
+        ("This scene depicts the Biblical Magi eng", [0], False, False),  # an identification with its source
+    ]
+
+
+@pytest.mark.parametrize("sentence, named", [
+    ("A woman holds an infant on her lap [image].", False),
+    ("An ox stands behind the group [image].", False),                    # a lower-case depicts term: an object
+    ("Three richly dressed men, the Biblical Magi, kneel [image].", True),  # a capitalised depicts term
+    ("Three men kneel; one is the magus [image].", True),                 # an iconographic name
+    ("An angel hovers above the group [image].", True),
+    ("A man resembling Napoleon stands in the foreground [image].", True),  # any other proper name
+    ("一名女子抱著嬰兒 [image]。", False),
+    ("聖母瑪利亞抱著聖嬰 [image]。", True),
+    ("The Virgin holds the Child [1][image].", False),                     # cited: the source carries the naming
+])
+def test_named_figure_check(sentence, named):
+    (s,) = icon.check_segments(icon.parse_cited(sentence, 2), PERUGINO_DOCS)
+    assert ("named" in s.flags) is named and s.image is (not named)
+
+
+@pytest.mark.parametrize("sentence, beyond", [
+    ("Dark brown tones dominate the palette [2].", False),     # Level 1 names brown
+    ("The palette is mostly brownish [2].", False),
+    ("Dark blue tones dominate the palette [2].", True),       # Level 1 names no blue: AI description
+    ("Golden highlights cover 22% of the image [2].", True),
+    ("畫面以褐色調為主 [2]。", False),
+    ("畫面以藍色調為主 [2]。", True),
+])
+def test_colour_names_count_only_if_level1_names_them(sentence, beyond):
+    (s,) = icon.check_segments(icon.parse_cited(sentence, 2), DOCS)
+    assert (s.cites == [] and s.image) is beyond
+
+
+@pytest.mark.parametrize("code, name", [("#152A32", "very dark blue"), ("#FFFFFF", "white"), ("#000000", "black"),
+                                        ("#808080", "grey"), ("#8B4513", "dark brown"), ("#FF0000", "red"),
+                                        ("#2E8B57", "green"), ("#5A3B22", "dark brown")])
+def test_colour_name(code, name):
+    import visual
+    assert visual.colour_name(code) == name
 
 
 # ---- Wikidata: timeout, retry, the source cache, same-title works
@@ -827,7 +893,7 @@ def test_page_shows_seen_in_the_image_emotion_note_and_progress(gallery_app, gem
     monkeypatch.setattr(icon, "http_get", fake_web([]))
     monkeypatch.setenv("GEMINI_API_KEY", "test-key")
     gemini.text = (icon.L2 + "\nThe sitter is Paul Alexandre [1]. He sits with folded hands [image]. Viewers feel "
-                   "uneasy, at 22.5% fear [6].\n" + icon.L3 + "\nPainted in 1909 [2].")
+                   "uneasy, at 22.5% fear [6]. Saint Paul looks on [image].\n" + icon.L3 + "\nPainted in 1909 [2].")
     at = open_example(gallery_app, lang)
     ai_box(at)[0].check().run()
     assert not at.exception, at.exception
@@ -835,6 +901,10 @@ def test_page_shows_seen_in_the_image_emotion_note_and_progress(gallery_app, gem
     seen = f'<sup class="af-seen" title="{escape(i18n.t(lang, "icon_seen_x"))}">{escape(i18n.t(lang, "icon_seen"))}</sup>'
     assert "He sits with folded hands." + seen in html  # [image]: a label, not a link, and not grey
     assert escape(i18n.t(lang, "icon_flag_emotion")) in html
+    assert f'<span class="af-uncited" title="{escape(i18n.t(lang, "icon_named_x"))}"> Saint Paul looks on.</span>' in html
+    import visual
+    prompt = gemini.requests[0]["contents"][1]
+    assert "approximate colour names" in prompt and re.search(r"#[0-9A-F]{6} \((very |)(dark |light |)[a-z -]+\) \d+%", prompt)
     assert [x.label for x in at.status] == [i18n.t(lang, "icon_prog_done")]  # the progress status, finished
 
 
