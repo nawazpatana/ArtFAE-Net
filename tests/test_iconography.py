@@ -135,6 +135,7 @@ def gemini(monkeypatch):
     gtypes.Part = SimpleNamespace(from_bytes=lambda data, mime_type: {"inline": len(data), "mime_type": mime_type})
     gtypes.GenerateContentConfig = lambda **kw: kw
     gtypes.HttpOptions = lambda **kw: kw
+    gtypes.ThinkingConfig = lambda **kw: {"thinking": kw}
     errors.APIError = FakeGenai.APIError
     genai.Client, genai.types, genai.errors, google.genai = FakeGenai, gtypes, errors, genai
     for name, mod in (("google", google), ("google.genai", genai), ("google.genai.types", gtypes),
@@ -161,9 +162,14 @@ def no_real_network(monkeypatch):
     monkeypatch.setattr(requests.Session, "request", guard)
     monkeypatch.setattr(requests, "get", lambda url, *a, **k: guard(None, "GET", url))
     monkeypatch.setattr(requests, "post", lambda url, *a, **k: guard(None, "POST", url))
+    # hermetic: an empty environment value wins over .streamlit/secrets.toml (iconography._setting), so a real key
+    # in the developer's secrets file is never used by a test
     for k in ("GEMINI_API_KEY", "ICON_LLM_PROVIDER", "ICON_GEMINI_MODEL", "ICON_OLLAMA_URL", "ICON_OLLAMA_MODEL"):
-        monkeypatch.delenv(k, raising=False)
+        monkeypatch.setenv(k, "")
     icon.clear_answer_cache()
+    icon.clear_source_cache()
+    monkeypatch.setattr(icon, "WIKIDATA_RETRY_WAIT", 0)
+    monkeypatch.setattr(icon, "BUSY_RETRY_WAIT", 0)
 
 
 # ================================================================ 1. identify: matching and the threshold
@@ -295,6 +301,8 @@ IMG = Image.new("RGB", (64, 48), (120, 80, 40))
 
 # ---- provider choice
 def test_provider_choice(monkeypatch):
+    for k in ("GEMINI_API_KEY", "ICON_LLM_PROVIDER", "ICON_GEMINI_MODEL", "ICON_OLLAMA_URL", "ICON_OLLAMA_MODEL"):
+        monkeypatch.delenv(k, raising=False)  # this test checks the secrets fallback itself
     assert icon.provider().name == "template"                                   # no key: template
     assert icon.provider({"GEMINI_API_KEY": "k"}) == icon.Provider("gemini", icon.GEMINI_MODEL, key="k")
     monkeypatch.setenv("ICON_GEMINI_MODEL", "gemini-3.8-flash")
@@ -306,6 +314,9 @@ def test_provider_choice(monkeypatch):
         monkeypatch.setenv("ICON_LLM_PROVIDER", v)
         assert icon.provider({"GEMINI_API_KEY": "k"}).name == "template"
     assert icon.provider(SimpleNamespace(get=lambda k: (_ for _ in ()).throw(FileNotFoundError()))).name == "template"
+    monkeypatch.delenv("ICON_LLM_PROVIDER")
+    monkeypatch.setenv("GEMINI_API_KEY", "")  # an empty environment value overrides the secrets file
+    assert icon.provider({"GEMINI_API_KEY": "k"}).name == "template"
 
 
 # ---- prompt and [n] citations
@@ -361,16 +372,39 @@ def test_gemini_unmatched_gets_only_unconfirmed_hypotheses(gemini):
     a, docs = icon.analyse(IMG, "L1 text", [], None, "en", GEMINI)
     prompt = gemini.requests[0]["contents"][1]
     assert "not identified" in prompt and icon.L3 not in prompt and "[1] Level 1" in prompt
-    assert a.unconfirmed and a.level3 == [] and a.level2[0].cites == [0] and [d.kind for d in docs] == ["level1"]
+    assert a.unconfirmed and a.level3 == [] and [d.kind for d in docs] == ["level1"]
+    # "a saint" is not something Level 1 contains: the post-check moves the sentence from [1] to [image]
+    assert a.level2[0].cites == [] and a.level2[0].image and "level1" in a.level2[0].flags
 
 
-@pytest.mark.parametrize("raises, code", [(429, "rate"), (401, "auth"), (403, "auth"), (500, "api"), ("net", "connection")])
+@pytest.mark.parametrize("raises, code", [(429, "rate"), (401, "auth"), (403, "auth"), (500, "busy"), (503, "busy"),
+                                          (404, "api"), ("net", "connection")])
 def test_gemini_errors_fall_back_to_the_template(gemini, raises, code):
     gemini.raises = ConnectionError("down") if raises == "net" else gemini.APIError(raises, "x")
     src = icon.gather_sources(ART, get=fake_web([])).items
     a, _ = icon.analyse(IMG, "L1", src, ART, "en", GEMINI)
     assert a.error == code and a.template and a.level3 == []
     assert [s.label for s in a.level2] == ["depicts", "inception", "collection", "summary", "museum_subjects"]
+
+
+def test_gemini_busy_is_retried_once(gemini, monkeypatch):
+    real = FakeGenai.generate_content
+    state = {"n": 0}
+
+    def busy_once(self, model, contents, config):
+        state["n"] += 1
+        if state["n"] == 1:
+            FakeGenai.requests.append({"model": model, "contents": contents, "config": config})
+            raise gemini.APIError(503, "This model is currently experiencing high demand.")
+        return real(self, model, contents, config)
+    monkeypatch.setattr(FakeGenai, "generate_content", busy_once)
+    a, _ = icon.analyse(IMG, "L1", [], ART, "en", GEMINI)
+    assert a.error is None and not a.template and len(gemini.requests) == 2  # one retry, then the answer
+    icon.clear_answer_cache(); gemini.requests.clear()
+    monkeypatch.setattr(FakeGenai, "generate_content", real)
+    gemini.raises = gemini.APIError(503, "high demand")
+    a, _ = icon.analyse(IMG, "L1", [], ART, "en", GEMINI)
+    assert a.error == "busy" and a.template and len(gemini.requests) == 2  # still busy after the retry: no third call
 
 
 def test_gemini_block_truncation_and_empty(gemini):
@@ -474,6 +508,186 @@ def test_real_client_429_page_shows_reason_and_template(gallery_app, monkeypatch
     assert escape(i18n.t(lang, "icon_ai_rate")) in html and escape(i18n.t(lang, "icon_tpl_h")) in html
     assert f"<b>{escape(i18n.t(lang, 'icon_f_depicts'))}</b>: Paul Alexandre" in html
     assert escape(i18n.t(lang, "icon_tpl_l3_none")) in html and escape(i18n.t(lang, "icon_ai_l3")) not in html
+
+
+# ---- [image] marker and the post-checks
+LEVEL1 = ("Palette (share of the image): #5A3B22 30%, #A0703C 22%, #2B1D14 18%\n"
+          "Visual description: A moderately bright image with high contrast and warm, muted colours.\n"
+          "Visual attributes: Mean luminance 0.452; Mean saturation 0.310; Warm-colour share 52.3%; Cool-colour share 6.0%\n"
+          "Expressional qualities (the emotion model's estimate of how ArtEmis annotators would respond): "
+          "Awe 36.0%, Contentment 30.9%")
+DOCS = [icon.wikiart_source(ART), icon.Source("level1", "Level 1", "", LEVEL1)]  # [1] WikiArt, [2] Level 1
+
+
+def test_image_marker_is_parsed_and_not_a_link():
+    segs = icon.parse_cited("Figures gather around a table [image]. Dated 1909 [1]. Both [1][image]. 坐著的人 [image]。", 2)
+    got = [(s.text.strip(), s.cites, s.image) for s in segs]
+    assert got == [("Figures gather around a table.", [], True), ("Dated 1909.", [0], False), ("Both.", [0], True),
+                   ("坐著的人。", [], True)]
+
+
+@pytest.mark.parametrize("sentence", [
+    "A group of figures gathers beside a seated mother and child near a rustic wooden structure, captured with high "
+    "luminance contrast and moderate overall brightness [2].",
+    "The composition features a man standing against a muted background [2].",
+    "畫中一群人物聚集在坐著的母親與孩子旁，靠近一座簡陋的木造建築，整體亮度中等、對比高 [2]。",
+])
+def test_level1_cited_for_what_it_does_not_contain_becomes_image(sentence):
+    (s,) = icon.check_segments(icon.parse_cited(sentence, 2), DOCS)
+    assert s.cites == [] and s.image and "level1" in s.flags
+
+
+@pytest.mark.parametrize("sentence", [
+    "Warm colours account for 52.3% of the image, while cool colours account for 6.0% [2].",
+    "The palette is dominated by dark tones, with the primary shade #5A3B22 covering 30% of the area [2].",
+    "The artwork displays moderate brightness, high contrast and predominantly warm, muted colours [2].",
+    "The emotion model estimates that ArtEmis annotators would respond mainly with awe (36.0%) and contentment "
+    "(30.9%) [2].",
+    "The documents do not state the symbolic meaning of the setting or the figures [1][2].",  # an absence statement
+    "暖色佔52.3%，冷色佔6.0% [2]。",
+    "情緒模型估計 ArtEmis 標註者的反應以敬畏（36.0%）為主 [2]。",
+    # e2e run 2 (Modigliani): re-marked [image] by mistake before plurals and "indicate" were known
+    "Emotion predictions indicate that the emotion model estimates ArtEmis annotators would respond primarily with "
+    "awe at 36.0%, contentment at 30.9%, something else at 17.0% and sadness at 11.1% [2].",
+    "The visual palette consists predominantly of dark hues, with specific palette shares including 43 percent and "
+    "33 percent for dark brownish tones [2].",
+])
+def test_level1_cited_for_what_it_contains_is_kept(sentence):
+    (s,) = icon.check_segments(icon.parse_cited(sentence, 2), DOCS)
+    assert 1 in s.cites and not s.image and "level1" not in s.flags
+
+
+def test_model_marked_image_for_a_man_standing_is_kept_and_other_documents_untouched():
+    segs = icon.check_segments(icon.parse_cited(
+        "Executed in the style of Expressionism [1]. A man is shown standing against a muted background [image].", 2), DOCS)
+    assert [(s.cites, s.image) for s in segs] == [([0], False), ([], True)]
+
+
+@pytest.mark.parametrize("sentence, flagged", [
+    ("An emotional analysis of the work estimates that viewers experience awe at 36.0% [2].", True),
+    ("Viewers feel a deep sense of awe [2].", True),
+    ("The dark palette evokes fear in viewers [2].", True),
+    ("The audience would feel contentment [2].", True),
+    ("觀者會感到敬畏與滿足 [2]。", True),
+    ("令人感到恐懼 [2]。", True),
+    ("The emotion model's estimate of how ArtEmis annotators would respond is mainly awe (36.0%) [2].", False),
+    ("ArtEmis annotators would most often respond with awe, by the model's estimate [2].", False),
+    ("情緒模型估計 ArtEmis 標註者的反應以敬畏為主 [2]。", False),
+])
+def test_emotion_wording_check(sentence, flagged):
+    (s,) = icon.check_segments(icon.parse_cited(sentence, 2), DOCS)
+    assert ("emotion" in s.flags) is flagged
+
+
+def test_prompt_states_the_image_and_emotion_rules():
+    for rule in ("[image]", "never cite a document for something that is only visible",
+                 "how ArtEmis annotators would respond", "never as what viewers feel, experience or perceive",
+                 "cite it only for those"):
+        assert rule in icon.SYSTEM, rule
+    assert icon.PROMPT_VERSION != "2026-12-07.1"  # bumped: answers cached under the old prompt are not reused
+
+
+# ---- Wikidata: timeout, retry, the source cache, same-title works
+def test_wikidata_gets_20_s_others_8_s(monkeypatch):
+    import requests
+    seen = []
+
+    class R:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {}
+    monkeypatch.setattr(requests, "get", lambda url, **kw: seen.append((url, kw["timeout"])) or R())
+    icon.http_get(icon.WIKIDATA_SPARQL, {"query": "x"}); icon.http_get(icon.WIKIPEDIA_SUMMARY + "X")
+    assert seen == [(icon.WIKIDATA_SPARQL, 20), (icon.WIKIPEDIA_SUMMARY + "X", 8)]
+
+
+def test_wikidata_is_retried_once_and_others_not():
+    calls = []
+    web = fake_web(calls)
+    failed_once = set()
+
+    def flaky(url, params=None):
+        q = (params or {}).get("query", "")
+        if url == icon.WIKIDATA_SPARQL and q not in failed_once:  # every Wikidata query times out the first time
+            failed_once.add(q)
+            raise TimeoutError("slow")
+        return web(url, params)
+    s = icon.gather_sources(ART, get=flaky)
+    assert s.failed == [] and [x.kind for x in s.items] == ["wikiart", "wikidata", "wikipedia", "wikipedia", "museum"]
+    calls.clear()
+    s = icon.gather_sources(ART, get=fake_web(calls, fail=("wikipedia.org",)))
+    assert "Wikipedia" in s.failed
+    assert sum("wikipedia.org" in u for u, _ in calls) == 2  # artwork and artist pages, one attempt each
+
+
+def test_source_cache_keeps_only_complete_lookups():
+    calls = []
+    icon.cached_sources(ART, get=fake_web(calls)); n = len(calls)
+    icon.cached_sources(ART, get=fake_web(calls))
+    assert n > 0 and len(calls) == n  # second lookup from memory
+    other = dict(ART, artwork_id="Expressionism/amedeo-modigliani_other-1909")
+    icon.cached_sources(other, get=fake_web(calls, fail=("wikipedia.org",))); m = len(calls)
+    icon.cached_sources(other, get=fake_web(calls, fail=("wikipedia.org",)))
+    assert len(calls) > m  # a lookup with a failure is not kept
+
+
+def test_answer_not_cached_when_a_source_failed(gemini):
+    for _ in range(2):
+        icon.analyse(IMG, "L1", [], ART, "en", GEMINI, sources_complete=False)
+    assert len(gemini.requests) == 2
+    for _ in range(2):
+        icon.analyse(IMG, "L1", [], ART, "en", GEMINI, sources_complete=True)
+    assert len(gemini.requests) == 3
+
+
+def _same_title(years):
+    """Wikidata rows: the artist Q5827 with several works labelled "Adoration of the Magi" (inception years)."""
+    def get(url, params=None):
+        q = (params or {}).get("query", "")
+        if 'P6002 "pietro-perugino/' in q:
+            return {"results": {"bindings": []}}
+        rows = [{"c": {"value": "http://www.wikidata.org/entity/Q5827"}, "i": {"value": f"http://www.wikidata.org/entity/Q{y}"},
+                 "l": {"value": "Adoration of the Magi"}, "y": {"value": str(y)}} for y in years]
+        rows.append({"c": {"value": "http://www.wikidata.org/entity/Q5827"}, "i": {"value": "http://www.wikidata.org/entity/Q9"},
+                     "l": {"value": "Saint Sebastian"}, "y": {"value": "1473"}})
+        return {"results": {"bindings": rows}}
+    return get
+
+
+PERUGINO = {"artwork_id": "Early_Renaissance/pietro-perugino_the-adoration-of-the-magi-1473", "artist": "Pietro Perugino",
+            "title": "The Adoration of the Magi", "year": "1473", "style": "Early Renaissance"}
+
+
+@pytest.mark.parametrize("years, year, want", [
+    ([1510, 1521, 1470], "1473", "Q1470"),   # the Perugino case: nearest within 5 years, unique
+    ([1468, 1478], "1473", None),            # two equally near: ambiguous
+    ([1510, 1521], "1473", None),            # none within 5 years
+    ([1510, 1470], "", None),                # no year to decide: ambiguous
+    ([1470], "", "Q1470"),                   # a single same-title work by the artist
+])
+def test_same_title_works_resolved_by_artist_and_nearest_year(years, year, want):
+    qid, artist = icon.wikidata_link(dict(PERUGINO, year=year), _same_title(years))
+    assert artist == "Q5827" and qid == want
+
+
+# ---- Gemini thinking level
+def test_gemini_uses_thinking_level_low_and_retries_without_it_if_rejected(gemini, monkeypatch):
+    icon.analyse(IMG, "L1", [], ART, "en", GEMINI)
+    assert gemini.requests[0]["config"]["thinking_config"] == {"thinking": {"thinking_level": "LOW"}}
+    icon.clear_answer_cache(); gemini.requests.clear()
+    real = gemini.generate_content
+
+    def picky(self, model, contents, config):
+        if "thinking_config" in config:
+            FakeGenai.requests.append({"model": model, "contents": contents, "config": config})
+            raise gemini.APIError(400, "Thinking level is not supported for this model.")
+        return real(self, model, contents, config)
+    monkeypatch.setattr(FakeGenai, "generate_content", picky)
+    a, _ = icon.analyse(IMG, "L1", [], ART, "en", GEMINI)
+    assert a.error is None and not a.template and len(gemini.requests) == 2
+    assert "thinking_config" not in gemini.requests[1]["config"]
 
 
 def test_gemini_sdk_missing_falls_back(monkeypatch):
@@ -606,6 +820,22 @@ def test_gemini_opt_in_shows_cited_levels_2_and_3_above_the_own_box(gallery_app,
     assert ("繁體中文" in gemini.requests[0]["contents"][1]) == (lang == "zh")
     at.run()  # a rerun reuses the session's answer
     assert len(gemini.requests) == 1
+
+
+@pytest.mark.parametrize("lang", LANGS)
+def test_page_shows_seen_in_the_image_emotion_note_and_progress(gallery_app, gemini, monkeypatch, lang):
+    monkeypatch.setattr(icon, "http_get", fake_web([]))
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    gemini.text = (icon.L2 + "\nThe sitter is Paul Alexandre [1]. He sits with folded hands [image]. Viewers feel "
+                   "uneasy, at 22.5% fear [6].\n" + icon.L3 + "\nPainted in 1909 [2].")
+    at = open_example(gallery_app, lang)
+    ai_box(at)[0].check().run()
+    assert not at.exception, at.exception
+    html = html_of(at)
+    seen = f'<sup class="af-seen" title="{escape(i18n.t(lang, "icon_seen_x"))}">{escape(i18n.t(lang, "icon_seen"))}</sup>'
+    assert "He sits with folded hands." + seen in html  # [image]: a label, not a link, and not grey
+    assert escape(i18n.t(lang, "icon_flag_emotion")) in html
+    assert [x.label for x in at.status] == [i18n.t(lang, "icon_prog_done")]  # the progress status, finished
 
 
 @pytest.mark.parametrize("lang", LANGS)

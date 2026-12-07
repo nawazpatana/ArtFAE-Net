@@ -18,7 +18,9 @@ No Streamlit, no torch: the app calls these functions and owns caching, session 
                 template no model (no key, ICON_LLM_PROVIDER=none, or the model failed): Level 2 is assembled from
                          the Wikidata / Iconclass / Wikipedia / museum facts, with no Level 3 draft
               The sources go into the prompt as numbered documents and the model must end each factual sentence
-              with [n] citations; parse_cited() turns them into links and marks passages without a valid citation.
+              with [n] citations, or [image] for what is only visible; parse_cited() turns them into links and marks
+              passages without either. check_segments() then re-marks a sentence that cites the Level 1 description
+              for more than it contains as [image], and flags emotion estimates worded as viewers' feelings.
 
 Network calls happen only inside gather_sources() and analyse(), and the app calls them only after the user ticks
 the opt-in box.
@@ -29,9 +31,11 @@ import base64
 import hashlib
 import io
 import json
+import logging
 import os
 import re
 import threading
+import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -41,6 +45,7 @@ import numpy as np
 
 import core
 
+LOG = logging.getLogger("artfae.iconography")  # model errors: status and the service's message, never keys or prompts
 INDEX_FILE = core.ASSETS / "wikiart_index.npz"
 # Provisional. Calibrated on the index (scripts/build_wikiart_index.py --calibrate) and on perturbed copies of the 12
 # gallery examples; see app/README.md, "Artwork identification".
@@ -50,10 +55,17 @@ GEMINI_MODEL = "gemini-3.6-flash"  # stable Flash, multimodal (ai.google.dev mod
 OLLAMA_MODEL = "qwen2.5vl"
 OLLAMA_URL = "http://localhost:11434"
 MAX_OUTPUT_TOKENS = 8192   # Gemini counts thinking tokens against this
-PROMPT_VERSION = "2026-12-07.1"  # bump when SYSTEM, the task texts or parsing change: old cached answers are not reused
+PROMPT_VERSION = "2026-12-07.2"  # bump when SYSTEM, the task texts or parsing change: old cached answers are not reused
 ANSWER_CACHE_MAX = 256           # model answers kept in memory (this process only; never written to disk)
+SOURCE_CACHE_MAX = 256           # complete source lookups kept in memory, per artwork (same rules as the answers)
+THINKING_LEVEL = "LOW"           # Gemini thinking: lower latency (MINIMAL / LOW / MEDIUM / HIGH)
+BUSY_RETRY_WAIT = 3.0            # Gemini 500/503 ("high demand"): one retry after this many seconds
 LLM_TIMEOUT = 180          # seconds for one model request
-TIMEOUT = 8  # seconds per HTTP request
+TIMEOUT = 8  # seconds per HTTP request (Wikipedia, museums)
+WIKIDATA_TIMEOUT = 20      # the SPARQL endpoint often needs 5-10 s for the first query
+WIKIDATA_RETRY_WAIT = 1.0  # seconds before the one retry of a failed Wikidata query
+YEAR_TOLERANCE = 5         # a title shared by several of the artist's works: the work whose inception year is nearest
+#                            to the slug's year, if within this many years and unique
 USER_AGENT = "ArtFAE-Net-demo/1.4 (research prototype; iconological reading)"
 WIKIDATA_SPARQL = "https://query.wikidata.org/sparql"
 WIKIPEDIA_SUMMARY = "https://en.wikipedia.org/api/rest_v1/page/summary/"
@@ -174,7 +186,7 @@ class Sources:
 def http_get(url: str, params: dict | None = None):
     """GET -> parsed JSON. Raises on any network, HTTP or decoding error. Monkeypatched in the tests."""
     import requests
-    r = requests.get(url, params=params, timeout=TIMEOUT,
+    r = requests.get(url, params=params, timeout=WIKIDATA_TIMEOUT if url.startswith(WIKIDATA_SPARQL) else TIMEOUT,
                      headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
     r.raise_for_status()
     return r.json()
@@ -210,8 +222,9 @@ def _qid(uri: str) -> str:
 
 
 def wikidata_link(art: dict, get) -> tuple[str | None, str | None]:
-    """(artwork QID, artist QID). The artwork by its WikiArt ID (P6002) when Wikidata has it, else the artist's work
-    whose English label equals the title, with the same year when the slug gives one; ambiguous = no artwork."""
+    """(artwork QID, artist QID). The artwork by its WikiArt ID (P6002) when Wikidata has it, else among the artist's
+    works (creator P170 = the artist's WikiArt ID) the one whose English label equals the title; when the slug gives a
+    year, the work whose inception year is nearest to it (within YEAR_TOLERANCE, and unique). Ambiguous = no artwork."""
     a, t = slugs(art["artwork_id"])
     rows = _sparql(f'SELECT ?i WHERE {{ ?i wdt:P6002 "{a}/{t}" }} LIMIT 2', get)
     direct = _qid(_val(rows[0], "i")) if len(rows) == 1 else None
@@ -221,10 +234,18 @@ def wikidata_link(art: dict, get) -> tuple[str | None, str | None]:
     if direct:
         return direct, artist
     want = _norm(art["title"])
-    cands = {_qid(_val(b, "i")): _val(b, "y") for b in rows if _val(b, "l") and _norm(_val(b, "l")) == want}
-    if art.get("year"):
-        cands = {q: y for q, y in cands.items() if y and abs(int(y) - int(art["year"])) <= 1}
-    return (next(iter(cands)) if len(cands) == 1 else None), artist
+    years: dict = {}  # same-title works by this artist -> their inception years
+    for b in rows:
+        if _val(b, "l") and _norm(_val(b, "l")) == want:
+            y = _val(b, "y")
+            years.setdefault(_qid(_val(b, "i")), set()).update({int(y)} if re.fullmatch(r"-?\d+", y) else set())
+    if not art.get("year"):
+        return (next(iter(years)) if len(years) == 1 else None), artist
+    y0 = int(art["year"])
+    dist = {q: min(abs(y - y0) for y in ys) for q, ys in years.items() if ys}
+    near = {q: d for q, d in dist.items() if d <= YEAR_TOLERANCE}
+    best = [q for q, d in near.items() if d == min(near.values())] if near else []
+    return (best[0] if len(best) == 1 else None), artist
 
 
 WIKIDATA_FIELDS = [("P180", "depicts"), ("P921", "main subject"), ("P1257", "Iconclass notation (depicts)"),
@@ -325,9 +346,22 @@ def _try(failed: list, name: str, fn, default=None):
         return default
 
 
+def _retry_wikidata(get):
+    """One retry, after WIKIDATA_RETRY_WAIT, for a failed Wikidata query (timeouts and 429/5xx are common there)."""
+    def g(url, params=None):
+        try:
+            return get(url, params)
+        except Exception:  # noqa: BLE001
+            if not url.startswith(WIKIDATA_SPARQL):
+                raise
+            time.sleep(WIKIDATA_RETRY_WAIT)
+            return get(url, params)
+    return g
+
+
 def gather_sources(art: dict, get=None) -> Sources:
     """All the sources for a recognised artwork. Never raises; unreachable sources are listed in .failed."""
-    get = get or http_get
+    get = _retry_wikidata(get or http_get)
     out = Sources([wikiart_source(art)])
     qid, artist_qid = _try(out.failed, "Wikidata", lambda: wikidata_link(art, get), (None, None))
     links: dict = {}
@@ -348,6 +382,32 @@ def gather_sources(art: dict, get=None) -> Sources:
         out.items += _try(out.failed, "museum", lambda: museum(links, get), [])
     out.failed = list(dict.fromkeys(out.failed))
     return out
+
+
+_SOURCES: OrderedDict = OrderedDict()  # artwork ID -> Sources: complete lookups only (memory, this process)
+_SOURCES_LOCK = threading.Lock()
+
+
+def cached_sources(art: dict, get=None) -> Sources:
+    """gather_sources(), remembered per artwork while every source answered; a lookup with a failure is not kept, so
+    the next request tries again."""
+    key = art["artwork_id"]
+    with _SOURCES_LOCK:
+        if key in _SOURCES:
+            _SOURCES.move_to_end(key)
+            return _SOURCES[key]
+    s = gather_sources(art, get)
+    if not s.failed:
+        with _SOURCES_LOCK:
+            _SOURCES[key] = s
+            while len(_SOURCES) > SOURCE_CACHE_MAX:
+                _SOURCES.popitem(last=False)
+    return s
+
+
+def clear_source_cache() -> None:
+    with _SOURCES_LOCK:
+        _SOURCES.clear()
 
 
 # ---------------------------------------------------------------- 3. generate
@@ -386,9 +446,15 @@ def provider(secrets=None) -> Provider:
 SYSTEM = """You assist with an iconological reading of an artwork after Erwin Panofsky (Studies in Iconology, 1939).
 You receive the image and numbered documents. Facts must come only from the documents: never add a fact (a name, a \
 date, a place, a patron, a story, a symbol's meaning) that no document states, however well known you believe it to \
-be. End every sentence that states a fact with the number of each document it comes from in square brackets, for \
-example [1] or [2][3]; use only the document numbers given. If the documents do not support a point, write that the \
-sources do not say. Plain prose: no headings, lists, bold or links, except the section markers."""
+be. End every sentence that states a fact from a document with the number of each document it comes from in square \
+brackets, for example [1] or [2][3]; use only the document numbers given, and cite a document only for what that \
+document itself says. When a sentence describes something you can only see in the image (figures, poses, gestures, \
+objects, setting), end it with [image] instead, written exactly so in every language; never cite a document for \
+something that is only visible. The Level 1 description contains only the palette, brightness, contrast, \
+warm/cool colour shares, a one-line visual description and the emotion estimates: cite it only for those. Its \
+emotion percentages are the emotion model's estimate of how ArtEmis annotators would respond: always describe them \
+that way, never as what viewers feel, experience or perceive. If the documents do not support a point, write that \
+the sources do not say. Plain prose: no headings, lists, bold or links, except the section markers."""
 
 TASK_MATCHED = """The artwork was identified as: {who}. If the image plainly shows a different work, say so in one \
 sentence at the start of Level 2 and continue only with what the documents say.
@@ -406,8 +472,9 @@ TASK_UNMATCHED = """The artwork was not identified. The only document is the app
 Write one section starting with its marker on its own line:
 {l2}
 Unconfirmed hypotheses (about 60-120 words): what the visible figures, objects and attributes could suggest about \
-subject or theme, each phrased as a possibility ("could", "may"), never as a fact, citing the Level 1 description \
-[{n}] where you use it. Do not name a specific artwork, artist, patron, date or place.
+subject or theme, each phrased as a possibility ("could", "may"), never as a fact, ending sentences about what you \
+see with [image] and citing the Level 1 description [{n}] only for its measurements. Do not name a specific artwork, \
+artist, patron, date or place.
 {lang}"""
 
 LANG_NOTE = {"en": "Write in English.", "zh": "Write in Traditional Chinese as used in Taiwan (繁體中文)."}
@@ -418,6 +485,8 @@ class Segment:
     text: str
     cites: list               # 0-based indices into the documents list (sources, then Level 1 last)
     label: str | None = None  # template facts: a FACT_SLUGS entry, shown as "<label>: text"
+    image: bool = False       # marked [image]: described from the image itself, no document states it
+    flags: list = field(default_factory=list)  # post-check findings, e.g. "emotion" (wording about viewers' feelings)
 
 
 @dataclass
@@ -427,7 +496,7 @@ class Analysis:
     unconfirmed: bool = False
     template: bool = False   # Level 2 assembled from source facts, no model
     provider: str = "template"
-    error: str | None = None  # "refused" | "auth" | "rate" | "connection" | "api" | "truncated" | "empty"
+    error: str | None = None  # "refused" | "auth" | "rate" | "busy" | "connection" | "api" | "truncated" | "empty"
 
 
 def jpeg_bytes(img) -> bytes:
@@ -457,7 +526,7 @@ def build_prompt(level1: str, sources: list, art: dict | None, lang: str) -> tup
     return f"Documents:\n\n{blocks}\n\nTask:\n{task}", docs
 
 
-_CITE = re.compile(r"((?:\s*\[\s*\d+(?:\s*(?:[,;，、]|[-–])\s*\d+)*\s*\])+)")
+_CITE = re.compile(r"((?:\s*\[\s*(?:\d+(?:\s*(?:[,;，、]|[-–])\s*\d+)*|image|IMAGE|Image)\s*\])+)")
 
 
 def _numbers(group: str, n_docs: int) -> list:
@@ -482,6 +551,7 @@ def parse_cited(text: str, n_docs: int) -> list:
         if i % 2:  # a citation group
             if segs:
                 segs[-1].cites = sorted(set(segs[-1].cites) | set(_numbers(p, n_docs)))
+                segs[-1].image = segs[-1].image or "image" in p.lower()
             continue
         if segs and p and p[0] in ".,;:。，；：!?！？":  # p may be "" when a citation ends the text
             m = re.match(r"[.,;:。，；：!?！？]+", p)
@@ -492,7 +562,8 @@ def parse_cited(text: str, n_docs: int) -> list:
     out = []  # a citation covers only the sentence it ends: earlier sentences of the same run are uncited
     for sg in segs:
         sents = [x for x in re.split(r"(?<=[.!?。！？])(?=\s|[^\s.!?。！？\d])", sg.text) if x.strip()]
-        out += [Segment(x, []) for x in sents[:-1]] + [Segment(sents[-1] if sents else sg.text, sg.cites)]
+        out += [Segment(x, []) for x in sents[:-1]] + [Segment(sents[-1] if sents else sg.text, sg.cites,
+                                                                image=sg.image)]
     if out:
         out[0].text = out[0].text.lstrip()
     return out
@@ -506,6 +577,94 @@ def split_levels(text: str, n_docs: int) -> tuple[list, list]:
         a, b = t, ""
     a = a.replace(L2, "")
     return parse_cited(a.strip(), n_docs), parse_cited(b.replace(L2, "").strip(), n_docs)
+
+
+# ---- post-checks on the model's text (heuristic; the prompt states the same rules)
+_STOP = set("""a an the and or but nor of in on at to for from by with as is are was were be been being this that these
+those its it it's their there here which who whom whose what while than then also both each such into onto over under
+about across against between through during within without per not no only very more most less least much many some
+any all other another same own can could may might would should will shall does do did has have had""".split())
+# what Level 1 is about: its measurements, generic words for them, colour names, the emotion names
+_L1_WORDS = set("""palette palettes colour colours color colors coloured colored colouring coloring hue hues tone tones
+tonal shade shades tint tints share shares percent percentage proportion proportions portion area areas cover covers
+covering covered account accounts accounting dominate dominates dominated dominating dominant dominance predominantly
+predominant mostly mainly largely primary primarily secondary main overall general generally total image images
+painting paintings artwork artworks work works picture composition surface brightness bright brighter darkness dark
+darker light lighter lightness luminance luminous contrast contrasts contrasting low high moderate medium muted
+saturated saturation desaturated vivid pale value values warm warmer warmth cool cooler cold measure measured
+measurements measurement attribute attributes visual description described describes shows show showing displays
+display displayed features feature exhibits exhibit has have presents present level emotion emotions emotional
+expressional qualities quality estimate estimates estimated estimation model models predicted prediction predicts
+annotator annotators artemis respond responses response would reaction reactions distribution followed next highest
+lower higher strongest top rank ranked ranks second third red reds green greens blue blues yellow yellows orange
+oranges purple purples violet brown browns brownish reddish bluish greenish yellowish black blacks white whites grey
+greys gray grays gold golden ochre beige cream pink teal amusement awe contentment excitement anger disgust fear
+sadness something else noticeable slightly somewhat fairly relatively rather strongly strong weak weakly consist consists consisting comprise comprises including include includes contain
+contains containing specific particular respectively combined together range ranges ranging indicate indicates
+indicated indicating suggest suggests suggested reveal reveals revealed according based result results report reports
+reported note notes noted analysis analyses predict""".split())
+_ABSENCE = re.compile(r"(do(es)? not (say|state|mention|specify|identify|describe|give|record|indicate)|"
+                      r"sources? (do(es)? not|don't|say nothing)|not (stated|mentioned|recorded) in|no (document|source)|"
+                      r"cannot be established|來源(並)?未|文件(並)?未|資料(並)?未|未(提及|說明|記載|指出))", re.I)
+_ZH_L1 = ("色彩", "顏色", "色調", "色盤", "調色盤", "主色", "色", "亮度", "明度", "明暗", "對比", "暖色", "冷色", "比例",
+          "佔", "占", "約", "整體", "偏", "暗", "亮", "高", "低", "中等", "適中", "主要", "其次", "飽和度", "飽和",
+          "情緒", "估計", "預測", "標註者", "標註", "模型", "反應", "回應", "為主", "畫面", "作品", "圖像", "此", "這幅",
+          "該", "的", "為", "與", "和", "及", "其", "在", "中", "呈現", "顯示", "以", "有", "是", "屬", "並", "而", "了",
+          "分別", "百分之", "趣味", "敬畏", "滿足", "興奮", "憤怒", "厭惡", "恐懼", "悲傷", "其他", "紅", "綠", "藍", "黃",
+          "褐", "棕", "黑", "白", "灰", "金", "最", "較", "略", "相對", "視覺", "描述", "屬性", "數值")
+_EMOTION_FRAMING = [
+    re.compile(r"\b(viewers?|audiences?|spectators?|observers?|onlookers?|beholders?|people|the public)\b[^.;]{0,50}?"
+               r"\b(feel|feels|felt|feeling|experience|experiences|experienced|experiencing|sense|senses|perceive|"
+               r"perceives|are (moved|struck)|would feel)\b", re.I),
+    re.compile(r"\b(evokes?|evoking|elicits?|eliciting|induces?|inducing|inspires?|inspiring|arouses?|provokes?)\b"
+               r"[^.;]{0,40}?\b(in|among|for|from) (the |its |many )?(viewers?|audiences?|spectators?|people|observers?)\b",
+               re.I),
+    re.compile(r"\b(viewers?|audiences?|spectators?)['’]?s? (feelings?|emotions?|emotional (response|reaction)s?|"
+               r"responses?|reactions?)\b", re.I),
+    re.compile(r"(觀者|觀眾|觀賞者|觀看者|欣賞者|人們|大眾)[^。；]{0,12}?(感受|感到|體驗|覺得|感覺|產生)"),
+    re.compile(r"令(人|觀者|觀眾|觀賞者)[^。；]{0,4}?(感到|感受|覺得|體驗)"),
+]
+
+
+def emotion_framing(text: str) -> bool:
+    """True when a sentence states the emotion estimates as what viewers feel or experience."""
+    return any(r.search(text) for r in _EMOTION_FRAMING)
+
+
+def beyond_level1(text: str, level1: str) -> bool:
+    """True when a sentence states more than Level 1 contains (palette, brightness, contrast, warm/cool shares, the
+    one-line description, emotion estimates): two or more content words outside that vocabulary (English), or six or
+    more Chinese characters left after removing it (Traditional Chinese)."""
+    if re.search(r"[一-鿿]", text):
+        rest = re.sub(r"[0-9.,%#A-Fa-f]+|[^一-鿿]", "", text)
+        for t in sorted(_ZH_L1, key=len, reverse=True):
+            rest = rest.replace(t, "")
+        return len(rest) >= 6
+    own = set(re.findall(r"[a-z]+", level1.lower()))
+    known = _STOP | _L1_WORDS | own
+
+    def supported(w):  # plurals and verb forms of a known word count as known ("predictions", "dominating")
+        return any(v in known for v in (w, w[:-1], w[:-2], w[:-3], w[:-3] + "e", w[:-2] + "e", w[:-1] + "ion"))
+    framing = {"viewer", "viewers", "audience", "audiences", "feel", "feels", "experience", "experiences", "evoke",
+               "evokes", "perceive", "people", "spectators", "observers"}  # judged by emotion_framing() instead
+    words = {w for w in re.findall(r"[a-z]+", text.lower()) if len(w) >= 3}
+    return len({w for w in words - framing if not supported(w)}) >= 2
+
+
+def check_segments(segs: list, docs: list) -> list:
+    """Post-checks, in place: a sentence citing the Level 1 description but stating more than it contains loses that
+    citation and is marked [image]; wording that turns the emotion estimates into viewers' feelings is flagged."""
+    l1 = next((i for i, d in enumerate(docs) if d.kind == "level1"), None)
+    for s in segs:
+        if s.label:
+            continue
+        if l1 is not None and l1 in s.cites and not _ABSENCE.search(s.text) and beyond_level1(s.text, docs[l1].text):
+            s.cites = [c for c in s.cites if c != l1]
+            s.image = True
+            s.flags.append("level1")
+        if emotion_framing(s.text):
+            s.flags.append("emotion")
+    return segs
 
 
 def template_level2(sources: list) -> list:
@@ -533,15 +692,32 @@ def ask_gemini(p: Provider, image: bytes, prompt: str, client_factory=None) -> t
         return "", "api"
     try:
         client = (client_factory or genai.Client)(api_key=p.key, http_options=types.HttpOptions(timeout=LLM_TIMEOUT * 1000))
-        resp = client.models.generate_content(
-            model=p.model,
-            contents=[types.Part.from_bytes(data=image, mime_type="image/jpeg"), prompt],
-            config=types.GenerateContentConfig(system_instruction=SYSTEM, max_output_tokens=MAX_OUTPUT_TOKENS))
+        contents = [types.Part.from_bytes(data=image, mime_type="image/jpeg"), prompt]
+        config = dict(system_instruction=SYSTEM, max_output_tokens=MAX_OUTPUT_TOKENS)
+        thinking = {"thinking_config": types.ThinkingConfig(thinking_level=THINKING_LEVEL)} if THINKING_LEVEL else {}
+        for attempt in range(3):  # at most: the request, one retry when busy, one without the thinking setting
+            try:
+                resp = client.models.generate_content(model=p.model, contents=contents,
+                                                      config=types.GenerateContentConfig(**config, **thinking))
+                break
+            except errors.APIError as e:
+                code = getattr(e, "code", None)
+                if code == 400 and "think" in str(e).lower() and thinking:  # a model without thinking levels
+                    thinking = {}
+                    continue
+                if code in (500, 503) and attempt == 0:  # "high demand": usually gone after a few seconds
+                    LOG.warning("Gemini %s busy (HTTP %s); one retry in %.0f s", p.model, code, BUSY_RETRY_WAIT)
+                    time.sleep(BUSY_RETRY_WAIT)
+                    continue
+                raise
     except errors.APIError as e:
         code = getattr(e, "code", None)
-        return "", ("auth" if code in (401, 403) else "rate" if code == 429 else
+        LOG.warning("Gemini %s request failed: HTTP %s %s: %s", p.model, code, getattr(e, "status", ""),
+                    str(getattr(e, "message", "") or e)[:300])
+        return "", ("auth" if code in (401, 403) else "rate" if code == 429 else "busy" if code in (500, 503) else
                     "refused" if code == 400 and "safety" in str(e).lower() else "api")
-    except Exception:  # noqa: BLE001  (network, timeout, TLS: the request did not complete)
+    except Exception as e:  # noqa: BLE001  (network, timeout, TLS: the request did not complete)
+        LOG.warning("Gemini %s request did not complete: %s", p.model, type(e).__name__)
         return "", "connection"
     fb = getattr(resp, "prompt_feedback", None)
     if fb is not None and getattr(fb, "block_reason", None):
@@ -588,7 +764,7 @@ def clear_answer_cache() -> None:
         _ANSWERS.clear()
 
 
-def _ask_cached(prov: Provider, image: bytes, image_sha256: str, prompt: str, gemini_factory, post):
+def _ask_cached(prov: Provider, image: bytes, image_sha256: str, prompt: str, gemini_factory, post, store=True):
     key = answer_key(image_sha256, prov, prompt)
     with _ANSWERS_LOCK:
         if key in _ANSWERS:
@@ -596,7 +772,7 @@ def _ask_cached(prov: Provider, image: bytes, image_sha256: str, prompt: str, ge
             return _ANSWERS[key]
     text, err = (ask_gemini(prov, image, prompt, gemini_factory) if prov.name == "gemini" else
                  ask_ollama(prov, image, prompt, post))
-    if text.strip() and err is None:  # errors, cut-off and empty answers are asked again next time
+    if store and text.strip() and err is None:  # errors, cut-off and empty answers are asked again next time
         with _ANSWERS_LOCK:
             _ANSWERS[key] = (text, err)
             while len(_ANSWERS) > ANSWER_CACHE_MAX:
@@ -605,20 +781,24 @@ def _ask_cached(prov: Provider, image: bytes, image_sha256: str, prompt: str, ge
 
 
 def analyse(img, level1: str, sources: list, art: dict | None, lang: str, prov: Provider,
-            gemini_factory=None, post=None, image_sha256: str | None = None) -> tuple[Analysis, list]:
+            gemini_factory=None, post=None, image_sha256: str | None = None,
+            sources_complete: bool = True) -> tuple[Analysis, list]:
     """One request to the provider, or its cached answer. -> (Analysis, the documents in citation order). Never raises.
     With the template provider, or when the model fails, Level 2 is the sources' facts and there is no Level 3.
-    image_sha256: the uploaded file's hash (the app passes it); else the hash of the JPEG sent."""
+    image_sha256: the uploaded file's hash (the app passes it); else the hash of the JPEG sent.
+    sources_complete: False when a source lookup failed; the answer is then not cached (asked again next time)."""
     prompt, docs = build_prompt(level1, sources, art, lang)
     fallback = Analysis(level2=template_level2(sources), template=True, unconfirmed=art is None, provider=prov.name)
     if prov.name == "template":
         return fallback, docs
     image = jpeg_bytes(img)
-    text, err = _ask_cached(prov, image, image_sha256 or hashlib.sha256(image).hexdigest(), prompt, gemini_factory, post)
+    text, err = _ask_cached(prov, image, image_sha256 or hashlib.sha256(image).hexdigest(), prompt, gemini_factory, post,
+                            store=sources_complete)
     if not text.strip():
         fallback.error = err or "empty"
         return fallback, docs
     l2, l3 = split_levels(text, len(docs))
+    check_segments(l2, docs); check_segments(l3, docs)
     if art is None:  # unmatched: hypotheses only, never a Level 3 draft
         l3 = []
     return Analysis(level2=l2, level3=l3, unconfirmed=art is None, provider=prov.name, error=err), docs

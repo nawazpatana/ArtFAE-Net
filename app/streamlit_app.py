@@ -161,21 +161,10 @@ def example_by_sha() -> dict:
     return {hashlib.sha256(file_bytes(ex["path"])).hexdigest(): i for i, ex in enumerate(EXAMPLES)}
 
 
-@st.cache_resource(show_spinner=False)
-def source_store() -> dict:
-    """artwork ID -> icon.Sources, shared by all sessions; only complete results are kept, so a source that was
-    unreachable is tried again next time. Filled only after the opt-in box is ticked."""
-    return {}
-
-
 def icon_sources(art: dict):
-    store = source_store()
-    if art["artwork_id"] in store:
-        return store[art["artwork_id"]]
-    s = icon.gather_sources(art)
-    if not s.failed:
-        store[art["artwork_id"]] = s
-    return s
+    """Sources for a recognised artwork: icon.cached_sources (memory, per artwork, complete lookups only, shared by
+    all sessions of this process). Called only after the opt-in box is ticked."""
+    return icon.cached_sources(art)
 
 
 def provider_label() -> str:
@@ -676,20 +665,25 @@ def level1_text(r, V) -> str:
 
 
 def cited_html(segments, docs) -> str:
-    """AI text with a numbered link after each cited passage; passages without a citation are marked as such."""
+    """AI text with a numbered link after each cited passage, "seen in the image" after passages marked [image],
+    a note after emotion estimates worded as viewers' feelings; passages with neither citation nor [image] are grey."""
     out = []
     for s in segments:
         body = ui.esc(s.text).replace("\n\n", "</p><p>").replace("\n", "<br>")
         if s.label:  # a template fact: "<label>: value", one per line
             body = ("<br>" if out else "") + f'<b>{ui.esc(tr(f"icon_f_{s.label}"))}</b>: {body}'
-        if s.cites:
+        seen = (f'<sup class="af-seen" title="{ui.esc(tr("icon_seen_x"))}">{ui.esc(tr("icon_seen"))}</sup>'
+                if getattr(s, "image", False) else "")
+        flag = (f'<span class="af-flag">{ui.esc(tr("icon_flag_emotion"))}</span>'
+                if "emotion" in getattr(s, "flags", []) else "")
+        if s.cites or seen:
             refs = "".join(
                 f'<sup><a href="{ui.esc(docs[i].url)}" target="_blank" rel="noopener" title="{ui.esc(docs[i].title)}">'
                 f'[{i + 1}]</a></sup>' if docs[i].url else f'<sup title="{ui.esc(docs[i].title)}">[{i + 1}]</sup>'
                 for i in s.cites if i < len(docs))
-            out.append(body + refs)
+            out.append(body + refs + seen + flag)
         else:
-            out.append(f'<span class="af-uncited" title="{ui.esc(tr("icon_ai_uncited"))}">{body}</span>')
+            out.append(f'<span class="af-uncited" title="{ui.esc(tr("icon_ai_uncited"))}">{body}</span>' + flag)
     return f'<div class="af-ai"><p>{"".join(out)}</p></div>'
 
 
@@ -707,12 +701,18 @@ def icon_ai(img, r, V, ident, key, data=None):
     memo = ss.setdefault("icon_ai", {})
     k = (key, L, r["mode"], bool(r["prior_correction"]), ICON_PROVIDER.name, ICON_PROVIDER.model)
     if k not in memo:
-        with st.spinner(tr("icon_ai_working")):
-            art = ident["artwork"]
+        art = ident["artwork"]
+        model = ICON_PROVIDER.name != "template"
+        first = tr("icon_prog_sources") if art else tr("icon_prog_model", provider=provider_label())
+        with st.status(first, expanded=False) as status:  # progress while waiting (the model can take a minute)
             src = icon_sources(art) if art else icon.Sources()
+            if art and model:
+                status.update(label=tr("icon_prog_model", provider=provider_label()))
             analysis, docs = icon.analyse(img, level1_text(r, V), src.items, art, L, ICON_PROVIDER,
-                                          image_sha256=hashlib.sha256(data).hexdigest() if data is not None else None)
-            memo[k] = (analysis, docs, src.failed)
+                                          image_sha256=hashlib.sha256(data).hexdigest() if data is not None else None,
+                                          sources_complete=not src.failed)
+            status.update(label=tr("icon_prog_done"), state="complete")
+        memo[k] = (analysis, docs, src.failed)
     return memo[k]
 
 
@@ -721,6 +721,8 @@ def icon_ai_status(a) -> str:
         msg = tr("icon_ai_auth")
     elif a.error == "rate":
         msg = tr("icon_ai_rate")
+    elif a.error == "busy":
+        msg = tr("icon_ai_busy")
     elif a.error == "refused":
         msg = tr("icon_ai_refused")
     elif a.error == "truncated":

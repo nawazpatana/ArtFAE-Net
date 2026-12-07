@@ -250,7 +250,11 @@ looks up the sources, for a recognised artwork only: WikiArt metadata (from the 
 main subject, P1257 Iconclass, P88 commissioned by, P276 location, P195 collection, P571 inception; linked by WikiArt
 ID P6002, else by the artist's work with the same English title and year), the English Wikipedia summaries of the
 artwork and the artist, and the Met, Art Institute of Chicago or Cleveland Museum of Art open-access record when
-Wikidata links one. Sources are cached in memory per artwork (only complete results). What happens next depends on
+Wikidata links one. A title shared by several of the artist's works is resolved by the inception year nearest to
+the WikiArt year (within 5 years, and only if one work is nearest). Wikidata queries get 20 s and one retry (the
+first query often takes 5-10 s); other sources 8 s. Complete lookups are cached in memory per artwork (at most 256);
+a lookup with a failed source is not cached, and neither is the model answer built on it (the page says which
+sources were unavailable). What happens next depends on
 the provider, `ICON_LLM_PROVIDER` (environment, else `.streamlit/secrets.toml`):
 
 | provider | when | what is sent | Level 2 | Level 3 |
@@ -260,15 +264,26 @@ the provider, `ICON_LLM_PROVIDER` (environment, else `.streamlit/secrets.toml`):
 | template | no Gemini key, `ICON_LLM_PROVIDER = "none"`, or the model call failed | nothing (only the source lookups) | the facts the sources give (depicts, main subject, Iconclass, commissioned by, date, location, collection, Wikipedia summary, museum subject terms), each with its source | none |
 
 The image is re-encoded as JPEG (at most 1568 px, without EXIF). Neither Gemini nor Ollama has a citations API, so
-the sources go into the prompt as numbered documents and the model must end every factual sentence with `[n]`; the
-app turns valid numbers into links, drops numbers that name no document, and shows sentences without a valid
-citation in grey. A citation covers only the sentence it ends. The model is told to use no facts beyond the
-documents; the app cannot check that, so the drafts are labelled as drafts. An unrecognised image gets only
+the sources go into the prompt as numbered documents and the model must end every factual sentence with `[n]`, and
+every sentence about what is only visible in the image with `[image]` (shown as "seen in the image", not a link);
+it must never cite a document for something only visible. The app turns valid numbers into links, drops numbers
+that name no document, and shows sentences with neither in grey. A citation covers only the sentence it ends.
+Two post-checks (heuristic, `iconography.check_segments`) follow: a sentence citing the Level 1 description for
+more than it contains (palette, brightness, contrast, warm/cool shares, the one-line description, the emotion
+estimates) loses that citation and is marked "seen in the image"; and a sentence that turns the emotion estimates
+into what viewers feel or experience gets a note that they are the model's estimate of how ArtEmis annotators would
+respond (the prompt asks for that wording). The checks cover the Level 1 description only: a sentence that cites
+WikiArt, Wikidata, Wikipedia or a museum record for something those do not say is not detected, so the drafts are
+labelled as drafts. Gemini runs with `thinking_level` LOW (lower latency); while the page waits it shows which step
+is running. A Gemini "high demand" error (HTTP 500/503) is retried once after 3 s; if it persists, the page says
+the model is busy and shows the facts template. Gemini errors are logged to stderr with their HTTP status and the
+service's message only (never the key or the prompt). An unrecognised image gets only
 attribute-based hypotheses labelled "unconfirmed", and no Level 3 draft. The answer is kept for the session only
 and is not part of the JSON download. Model answers are also cached in memory (this process only, never on disk,
 at most 256) under the image's SHA-256, provider, model, `PROMPT_VERSION` and a hash of the prompt (language,
 sources, Level 1), so the same request is not sent to Gemini or Ollama twice; errors and cut-off answers are not
-cached. Bump `PROMPT_VERSION` in `app/iconography.py` after changing the prompt. The privacy notices (upload box, About page, the box itself) name the provider
+cached, nor is an answer built while a source was unavailable. Bump `PROMPT_VERSION` in `app/iconography.py`
+after changing the prompt (the cache holds the model's raw text; the post-checks run on it afterwards). The privacy notices (upload box, About page, the box itself) name the provider
 actually configured.
 
 **Gemini free tier.** Under the Gemini API Additional Terms of Service (unpaid services), Google uses submitted
