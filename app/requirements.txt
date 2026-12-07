@@ -9,3 +9,5 @@ pillow-heif==1.8.1  # HEIC/HEIF uploads from iPhones (optional: without it the u
 numpy==2.5.1
 pandas==3.0.6
 plotly==7.1.0
+requests==2.34.2  # iconography sources (Wikidata, Wikipedia, museums); only after the AI opt-in
+google-genai==3.7.0  # opt-in Level 2/3 analysis with Gemini (iconography.py); key GEMINI_API_KEY in st.secrets

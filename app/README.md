@@ -123,9 +123,11 @@ JPEG decoding uses (both sides stay at least 512 px), never written to disk, and
     aesthetic properties (colour harmony, visual balance, visual complexity, contrast; not a quality score) with
     percentiles against the 43,012 training paintings, and the other measurements under "View detailed
     measurements";
-  - an iconological reading after Panofsky (1939): an automatic pre-iconographic description; the title, artist,
-    date, style and genre of gallery examples (WikiArt metadata; the model does not recognise themes or symbols);
-    and a private box for the viewer's own interpretation, which is never saved, logged or downloaded.
+  - an iconological reading after Panofsky (1939): an automatic pre-iconographic description (Level 1); the
+    title, artist, date, style and genre of gallery examples (WikiArt metadata), or for an upload the identified
+    ArtEmis artwork and its similarity, or "Artwork not recognised" (Level 2); an optional source lookup and
+    AI analysis of Levels 2 and 3 with cited sources (Gemini, Ollama, or a facts-only template), off by default (see "Iconography: Levels 2 and 3" below); and a private
+    box for the viewer's own interpretation, which is never saved, logged or downloaded.
 
   The examples come from the ArtEmis *validation* split and were chosen by annotator agreement only,
   never by model accuracy. No test images are included.
@@ -158,9 +160,25 @@ Switch models and languages in the sidebar. Switch between light and dark mode i
 | `app/assets/precomputed/gallery.json`, `app/assets/text_embeddings.npz` | precomputed example results; CLIP text embeddings of the 27 descriptions |
 | `app/assets/results.json` | fresh-holdout and earlier test results shown on the About page |
 | `artfae_balance/`, `src/artfae/` | the unchanged research modules the pipeline imports |
-| `tests/test_inference.py` | smoke and UI tests. The consistency check needs the research data, so it skips here. |
+| `tests/` | the demo's tests (`test_inference.py`, `test_wording.py`, `test_feedback2.py`, `test_iconography.py`). The consistency check needs the research data, so it skips here. |
 
-Run the tests with `pip install pytest`, then `pytest tests/test_inference.py`.
+Run the tests with `pip install pytest`, then `pytest tests` (in the bundle, `tests/` holds only the demo's tests).
+
+**In the repository** the `tests/` folder holds two suites, for two environments. Run both from the repository
+root:
+
+```bash
+# the demo app (pytest; artfae_demo/.venv is built from app/requirements.txt and has no scikit-learn)
+artfae_demo/.venv/bin/python -m pytest -c pytest-demo.ini
+# the research code (unittest; needs scikit-learn and the training code, in the research environment)
+/workspace/.venv/bin/python -m unittest discover -s tests
+```
+
+`pytest-demo.ini` lists the nine app test modules (`testpaths`), so pytest never collects the research tests, which
+would fail there for lack of scikit-learn. In the research environment the nine pytest modules show as import
+errors (it has no pytest); that is expected. `tests/test_cloud_live.py` (HEIC uploads, peak memory) and
+`tests/test_cards_browser.py` (Playwright; skipped without it) are also run in the Streamlit Cloud test environment,
+which has pillow-heif and Playwright.
 
 Using it from Python:
 
@@ -171,6 +189,103 @@ engine = inf.load_engine()
 r = inf.predict_path(engine, "my_painting.jpg")
 print(r["top"], dict(zip(inf.EMOTIONS, r["probs"].round(3))))
 ```
+
+## Iconography: Levels 2 and 3
+
+**Artwork identification.** An upload's CLIP ViT-L/14@336 image embedding (the one the emotion model already
+computes) is compared by cosine similarity with an index of the 49,011 ArtEmis artworks in
+`data/artemis_balanced` (train, val, test). The closest artwork is shown with its similarity if that is at or
+above the threshold; otherwise the app says "Artwork not recognised". Gallery examples are known by their artwork
+ID and need no index. Uploads that are not recognised get a tip to try a straight-on, uncropped image of the whole
+artwork (altered copies score lower; see the table below).
+
+**Limitation on Streamlit Cloud.** The index is loaded in `full` mode only (the local demo). In `gallery` and
+`cloud_live`, the two Streamlit Cloud modes, Levels 2 and 3 work for the 12 gallery examples only, and every other
+upload shows "Artwork not recognised" with a note that identification is not installed. Two reasons: the index is
+gitignored, so it is never deployed; and `cloud_live` has no room for it under its 2 GB memory budget (the peak-RSS
+test in `tests/test_cloud_live.py` measures 1960-1995 MB without it, and the index adds about 50 MB even as
+float16 with compact metadata). Identifying uploads on Cloud would need a smaller index (for example int8 or fewer
+dimensions, re-calibrated) or a larger instance.
+
+The index is **not in git** (`app/assets/wikiart_index.npz`, about 72 MB; listed in `.gitignore`, left out of the
+bundle). Build it once, from the repository root:
+
+```bash
+/workspace/.venv/bin/python scripts/build_wikiart_index.py              # reuses features_l14/, about 10 s
+/workspace/.venv/bin/python scripts/build_wikiart_index.py --calibrate  # also prints the similarity table
+```
+
+The script reuses `features_l14/{train,val,test}/global.npy` and encodes images with CLIP only for a split that
+has no features (that needs torch, the cached checkpoint and the manifest's `image_path` files). Without the
+index, or with one from another CLIP, every upload is "not recognised"; the app does not fail.
+
+**Threshold.** `ICON_MATCH_THRESHOLD` (environment, else `.streamlit/secrets.toml`, else the default in
+`app/iconography.py`). Calibration on 2026-12-05 (nearest *different* artwork in the index, n = 49,011; and
+altered copies of the 12 gallery examples matched against their own entry):
+
+| similarity to the nearest different artwork | p50 0.867 | p90 0.922 | p95 0.935 | p99 0.957 | p99.9 0.981 |
+|---|---|---|---|---|---|
+
+Fraction of index artworks whose nearest *different* artwork scores at or above the threshold (a stand-in for an
+unindexed image being wrongly "recognised"), and how many of the 12 altered gallery copies are still recognised
+(own entry at or above the threshold and ranked first):
+
+| threshold | different artwork ≥ T | re-save | JPEG q60 | bright./contrast | crop 85 % | crop 70 % | rotate 5° | resize 25 % | grayscale | photo-like* |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 0.90 | 23.0 % | 12 | 12 | 12 | 10 | 9 | 11 | 10 | 11 | 10 |
+| 0.92 | 10.9 % | 12 | 12 | 11 | 10 | 7 | 11 | 8 | 8 | 10 |
+| 0.93 | 6.6 % | 12 | 12 | 11 | 10 | 7 | 10 | 5 | 6 | 8 |
+| 0.94 | 3.7 % | 12 | 12 | 11 | 10 | 4 | 7 | 5 | 2 | 6 |
+| 0.95 | 1.9 % | 12 | 12 | 11 | 10 | 2 | 5 | 2 | 1 | 2 |
+| 0.97 | 0.4 % | 12 | 10 | 10 | 4 | 0 | 1 | 1 | 1 | 0 |
+
+\* crop to 80 %, rotate 3°, warmer colour, JPEG q50: a rough stand-in for a phone photo of a reproduction.
+
+Most of the 13 index pairs at or above 0.99 are one work filed twice in WikiArt (for example
+`raphael_the-deposition-1507` and `raphael_the-deposition-1507-1`); a match can therefore name a duplicate entry.
+
+**Sources and AI analysis (opt-in, off by default).** Nothing in Levels 2 and 3 goes online until the viewer ticks
+the box in the iconological reading; **with the box unticked the app makes no network request at all**. Ticking it
+looks up the sources, for a recognised artwork only: WikiArt metadata (from the index), Wikidata (P180 depicts, P921
+main subject, P1257 Iconclass, P88 commissioned by, P276 location, P195 collection, P571 inception; linked by WikiArt
+ID P6002, else by the artist's work with the same English title and year), the English Wikipedia summaries of the
+artwork and the artist, and the Met, Art Institute of Chicago or Cleveland Museum of Art open-access record when
+Wikidata links one. Sources are cached in memory per artwork (only complete results). What happens next depends on
+the provider, `ICON_LLM_PROVIDER` (environment, else `.streamlit/secrets.toml`):
+
+| provider | when | what is sent | Level 2 | Level 3 |
+|---|---|---|---|---|
+| `gemini` (default) | `GEMINI_API_KEY` is set | image, Level 1, sources → Google's Gemini API (`ICON_GEMINI_MODEL`, default `gemini-3.6-flash`) | AI analysis with `[n]` citations | AI draft with `[n]` citations |
+| `ollama` | `ICON_LLM_PROVIDER = "ollama"` | the same → the Ollama server at `ICON_OLLAMA_URL` (default `http://localhost:11434`, model `ICON_OLLAMA_MODEL`, default `qwen2.5vl`) | AI analysis with `[n]` citations | AI draft with `[n]` citations |
+| template | no Gemini key, `ICON_LLM_PROVIDER = "none"`, or the model call failed | nothing (only the source lookups) | the facts the sources give (depicts, main subject, Iconclass, commissioned by, date, location, collection, Wikipedia summary, museum subject terms), each with its source | none |
+
+The image is re-encoded as JPEG (at most 1568 px, without EXIF). Neither Gemini nor Ollama has a citations API, so
+the sources go into the prompt as numbered documents and the model must end every factual sentence with `[n]`; the
+app turns valid numbers into links, drops numbers that name no document, and shows sentences without a valid
+citation in grey. A citation covers only the sentence it ends. The model is told to use no facts beyond the
+documents; the app cannot check that, so the drafts are labelled as drafts. An unrecognised image gets only
+attribute-based hypotheses labelled "unconfirmed", and no Level 3 draft. The answer is kept for the session only
+and is not part of the JSON download. Model answers are also cached in memory (this process only, never on disk,
+at most 256) under the image's SHA-256, provider, model, `PROMPT_VERSION` and a hash of the prompt (language,
+sources, Level 1), so the same request is not sent to Gemini or Ollama twice; errors and cut-off answers are not
+cached. Bump `PROMPT_VERSION` in `app/iconography.py` after changing the prompt. The privacy notices (upload box, About page, the box itself) name the provider
+actually configured.
+
+**Gemini free tier.** Under the Gemini API Additional Terms of Service (unpaid services), Google uses submitted
+content and responses to improve its products, human reviewers may read them, and Google asks users not to submit
+sensitive, confidential or personal information; paid (billed Cloud project) use is not used for product
+improvement. The opt-in text says so. For images that must not leave the computer, use Ollama.
+
+Configure in `.streamlit/secrets.toml` (gitignored and never bundled):
+
+```toml
+GEMINI_API_KEY = "..."            # Google AI Studio key
+# ICON_LLM_PROVIDER = "ollama"     # or "none" for the template only
+# ICON_OLLAMA_MODEL = "qwen2.5vl"  # after `ollama pull qwen2.5vl`
+# ICON_MATCH_THRESHOLD = 0.95
+```
+
+The human-evaluation study (`study/study_app.py`) is a separate app and never shows the AI analysis.
 
 ## Notes
 

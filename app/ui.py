@@ -315,6 +315,11 @@ div[data-testid="stTabs"] {{ margin-top: .8rem; }}
 .af-meta dd {{ margin: 0; }}
 .af-private {{ display: inline-block; font-weight: 600; border: 1px solid var(--af-border); border-radius: 999px;
     padding: .15rem .7rem; margin-bottom: .4rem; background: var(--af-track); }}
+.af-ai p {{ margin: .2rem 0 .5rem 0; line-height: 1.6; }}
+.af-ai sup a {{ text-decoration: none; font-weight: 600; }}
+.af-uncited {{ color: var(--af-muted); text-decoration: underline dotted; text-underline-offset: .2em; }}
+.af-sources {{ margin: .2rem 0 .4rem 1.2rem; padding: 0; color: var(--af-muted); overflow-wrap: anywhere; }}
+.af-sources li {{ margin: .1rem 0; }}
 .af-defs {{ display: grid; grid-template-columns: max-content 1fr; gap: .3rem 1rem; margin: .4rem 0; }}
 .af-defs dt {{ font-weight: 600; white-space: nowrap; }}
 .af-defs dd {{ margin: 0; }}

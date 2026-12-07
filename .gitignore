@@ -72,3 +72,8 @@ study/precomputed/attention/
 #     normalizers/configs (~30 MB) and the 27 precomputed CLIP text embeddings ---
 !app/assets/models/**
 !app/assets/text_embeddings.npz
+
+# the iconography artwork index (~72 MB): built locally with scripts/build_wikiart_index.py, never committed
+app/assets/wikiart_index.npz
+# Streamlit secrets (GEMINI_API_KEY and other keys): never committed, never bundled
+secrets.toml

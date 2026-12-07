@@ -1,0 +1,748 @@
+"""Panofsky levels 2 and 3 (app/iconography.py and the iconology section of the app): artwork identification and its
+threshold, source gathering and its failures, the opt-in AI analysis with citations. Every network call is mocked:
+icon.http_get, icon.http_post (Ollama) and the google.genai SDK (a fake module) are replaced, and a stray real
+request fails the test.
+
+  artfae_demo/.venv/bin/python -m pytest tests/test_iconography.py -v
+"""
+import ast
+import sys
+from html import escape
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+from PIL import Image
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = ROOT / "app"
+sys.path.insert(0, str(APP))
+import core  # noqa: E402
+import i18n  # noqa: E402
+import iconography as icon  # noqa: E402
+
+LANGS = ["en", "zh"]
+EXAMPLES = core.load_examples()
+EX = 5  # Modigliani, Portrait of Paul Alexandre
+CLIP = "openai/clip-vit-large-patch14-336@ce19dc912ca5cd21c8a653c79e251e808ccabcd1"
+
+
+# ---------------------------------------------------------------- helpers
+def unit(v):
+    v = np.asarray(v, np.float32)
+    return v / np.linalg.norm(v)
+
+
+def tiny_index(path, clip=CLIP, n=6, dim=768, seed=0):
+    rng = np.random.default_rng(seed)
+    E = rng.normal(size=(n, dim)).astype(np.float32)
+    E /= np.linalg.norm(E, axis=1, keepdims=True)
+    rows = [{"artwork_id": f"Style_{i}/artist-{i}_title-{i}-190{i}", "artist": f"Artist {i}", "title": f"Title {i}",
+             "year": f"190{i}", "style": "Style"} for i in range(n)]
+    icon.save_index(path, E, rows, clip, "2026-12-05")
+    return E
+
+
+def with_similarity(target, s, seed=1):
+    """A unit vector whose cosine similarity with the unit vector `target` is exactly s."""
+    rng = np.random.default_rng(seed)
+    r = rng.normal(size=target.shape).astype(np.float64)
+    r -= r.dot(target) * target
+    r /= np.linalg.norm(r)
+    return (s * target + np.sqrt(1 - s * s) * r).astype(np.float32)
+
+
+ART = {"artwork_id": "Expressionism/amedeo-modigliani_portrait-of-paul-alexandre-1909", "artist": "Amedeo Modigliani",
+       "title": "Portrait of Paul Alexandre", "year": "1909", "style": "Expressionism", "score": None}
+
+
+def fake_web(calls, fail=()):
+    """A stand-in for icon.http_get: canned Wikidata / Wikipedia / Met answers; URLs containing a `fail` entry raise."""
+    def get(url, params=None):
+        calls.append((url, (params or {}).get("query", "")))
+        if any(f in url for f in fail):
+            raise ConnectionError("offline")
+        q = (params or {}).get("query", "")
+        if url == icon.WIKIDATA_SPARQL:
+            if 'P6002 "amedeo-modigliani/' in q:
+                return {"results": {"bindings": []}}
+            if 'P6002 "amedeo-modigliani"' in q:
+                return {"results": {"bindings": [
+                    {"c": {"value": "http://www.wikidata.org/entity/Q120993"}, "i": {"value": "http://www.wikidata.org/entity/Q139401816"},
+                     "l": {"value": "Portrait of Paul Alexandre"}, "y": {"value": "1909"}},
+                    {"c": {"value": "http://www.wikidata.org/entity/Q120993"}, "i": {"value": "http://www.wikidata.org/entity/Q1"},
+                     "l": {"value": "Portrait of Paul Alexandre"}, "y": {"value": "1913"}}]}}
+            if "VALUES ?p" in q:
+                pd = "http://www.wikidata.org/prop/direct/"
+                return {"results": {"bindings": [
+                    {"p": {"value": pd + "P180"}, "v": {"value": "http://www.wikidata.org/entity/Q2"}, "vl": {"value": "Paul Alexandre"}},
+                    {"p": {"value": pd + "P195"}, "v": {"value": "http://www.wikidata.org/entity/Q160236"},
+                     "vl": {"value": "Metropolitan Museum of Art"}},
+                    {"p": {"value": pd + "P571"}, "v": {"value": "1909-01-01T00:00:00Z"}}]}}
+            if "?enwiki" in q:
+                return {"results": {"bindings": [{"enwiki": {"value": "Portrait of Paul Alexandre"}, "met": {"value": "123"}}]}}
+            if "schema:about wd:Q120993" in q:
+                return {"results": {"bindings": [{"n": {"value": "Amedeo Modigliani"}}]}}
+            return {"results": {"bindings": []}}
+        if url.startswith(icon.WIKIPEDIA_SUMMARY):
+            name = url.rsplit("/", 1)[-1].replace("_", " ")
+            return {"title": name, "extract": f"{name} is described here.",
+                    "content_urls": {"desktop": {"page": f"https://en.wikipedia.org/wiki/{url.rsplit('/', 1)[-1]}"}}}
+        if "metmuseum.org" in url:
+            return {"title": "Paul Alexandre", "artistDisplayName": "Amedeo Modigliani", "objectDate": "1909",
+                    "objectURL": "https://www.metmuseum.org/art/collection/search/123", "tags": [{"term": "Portraits"}]}
+        raise AssertionError(f"unexpected URL {url}")
+    return get
+
+
+GOOD = (icon.L2 + "\nThe sitter is Paul Alexandre [1], shown seated. He wears a dark suit [9].\n"
+        + icon.L3 + "\nPainted in 1909 [2].")
+
+
+class FakeGenai:
+    """Stand-in for the google.genai SDK (installed into sys.modules by the gemini fixture): records each request
+    and answers with FakeGenai.text / finish_reason, or raises FakeGenai.raises."""
+    requests, clients = [], []
+    text, finish, block_reason, raises = GOOD, "STOP", None, None
+
+    class APIError(Exception):
+        def __init__(self, code, message=""):
+            super().__init__(f"{code} {message}")
+            self.code = code
+
+    def __init__(self, api_key=None, http_options=None):
+        FakeGenai.clients.append({"api_key": api_key, "http_options": http_options})
+        self.models = SimpleNamespace(generate_content=self.generate_content)
+
+    def generate_content(self, model, contents, config):
+        FakeGenai.requests.append({"model": model, "contents": contents, "config": config})
+        if FakeGenai.raises is not None:
+            raise FakeGenai.raises
+        return SimpleNamespace(text=FakeGenai.text,
+                               candidates=[SimpleNamespace(finish_reason=SimpleNamespace(name=FakeGenai.finish))],
+                               prompt_feedback=SimpleNamespace(block_reason=FakeGenai.block_reason))
+
+
+@pytest.fixture
+def gemini(monkeypatch):
+    """A fake google.genai package: genai.Client, types.Part/GenerateContentConfig/HttpOptions, errors.APIError."""
+    import types as pytypes
+    FakeGenai.requests, FakeGenai.clients = [], []
+    FakeGenai.text, FakeGenai.finish, FakeGenai.block_reason, FakeGenai.raises = GOOD, "STOP", None, None
+    google = pytypes.ModuleType("google"); genai = pytypes.ModuleType("google.genai")
+    gtypes = pytypes.ModuleType("google.genai.types"); errors = pytypes.ModuleType("google.genai.errors")
+    gtypes.Part = SimpleNamespace(from_bytes=lambda data, mime_type: {"inline": len(data), "mime_type": mime_type})
+    gtypes.GenerateContentConfig = lambda **kw: kw
+    gtypes.HttpOptions = lambda **kw: kw
+    errors.APIError = FakeGenai.APIError
+    genai.Client, genai.types, genai.errors, google.genai = FakeGenai, gtypes, errors, genai
+    for name, mod in (("google", google), ("google.genai", genai), ("google.genai.types", gtypes),
+                      ("google.genai.errors", errors)):
+        monkeypatch.setitem(sys.modules, name, mod)
+    return FakeGenai
+
+
+GEMINI = icon.Provider("gemini", "gemini-3.6-flash", key="test-key")
+OLLAMA = icon.Provider("ollama", "qwen2.5vl", url="http://localhost:11434")
+TEMPLATE = icon.Provider("template")
+
+
+@pytest.fixture(autouse=True)
+def no_real_network(monkeypatch):
+    """Any real HTTP request fails the test, except the model loader's to huggingface.co (live tests only)."""
+    import requests
+    real = requests.Session.request
+
+    def guard(self, method, url, *a, **k):
+        if "huggingface.co" in str(url) or "hf.co" in str(url):
+            return real(self, method, url, *a, **k)
+        raise AssertionError(f"real network request: {url}")
+    monkeypatch.setattr(requests.Session, "request", guard)
+    monkeypatch.setattr(requests, "get", lambda url, *a, **k: guard(None, "GET", url))
+    monkeypatch.setattr(requests, "post", lambda url, *a, **k: guard(None, "POST", url))
+    for k in ("GEMINI_API_KEY", "ICON_LLM_PROVIDER", "ICON_GEMINI_MODEL", "ICON_OLLAMA_URL", "ICON_OLLAMA_MODEL"):
+        monkeypatch.delenv(k, raising=False)
+    icon.clear_answer_cache()
+
+
+# ================================================================ 1. identify: matching and the threshold
+def test_index_match_finds_the_closest_artwork(tmp_path):
+    E = tiny_index(tmp_path / "i.npz")
+    idx = icon.load_index(tmp_path / "i.npz", clip=CLIP)
+    assert idx is not None and idx.embeddings.dtype == np.float16 and len(idx) == 6
+    q = with_similarity(unit(E[3]), 0.99)
+    m = icon.match(idx, q, 0.95)
+    assert m["recognised"] and m["artwork"]["artwork_id"] == "Style_3/artist-3_title-3-1903"
+    assert m["artwork"]["title"] == "Title 3" and m["artwork"]["year"] == "1903"
+    assert m["score"] == pytest.approx(0.99, abs=2e-3)  # the index is float16
+    m2 = icon.match(idx, 7 * q, 0.95)  # not normalised: same answer
+    assert m2["artwork"]["artwork_id"] == m["artwork"]["artwork_id"]
+
+
+@pytest.mark.parametrize("s, thresh, ok", [(0.951, 0.95, True), (0.949, 0.95, False), (0.90, 0.88, True),
+                                           (0.90, 0.92, False)])
+def test_threshold_boundary(tmp_path, s, thresh, ok):
+    E = tiny_index(tmp_path / "i.npz")
+    idx = icon.load_index(tmp_path / "i.npz", clip=CLIP)
+    target = unit(idx.embeddings[2].astype(np.float32))  # the stored (float16) vector, so the score is exact
+    m = icon.match(idx, with_similarity(target, s), thresh)
+    assert m["recognised"] is ok
+    assert m["score"] == pytest.approx(s, abs=1e-4)
+    assert (m["artwork"] is not None) is ok  # below the threshold no artwork is named
+
+
+def test_threshold_setting(monkeypatch):
+    monkeypatch.delenv("ICON_MATCH_THRESHOLD", raising=False)
+    assert icon.threshold() == icon.DEFAULT_THRESHOLD
+    assert icon.threshold({"ICON_MATCH_THRESHOLD": "0.9"}) == 0.9
+    monkeypatch.setenv("ICON_MATCH_THRESHOLD", "0.97")
+    assert icon.threshold({"ICON_MATCH_THRESHOLD": "0.9"}) == 0.97  # the environment wins
+    for bad in ("x", "0", "1.5", "-1"):
+        monkeypatch.setenv("ICON_MATCH_THRESHOLD", bad)
+        assert icon.threshold() == icon.DEFAULT_THRESHOLD
+
+
+def test_missing_or_foreign_index_means_not_recognised(tmp_path):
+    assert icon.load_index(tmp_path / "absent.npz") is None
+    (tmp_path / "broken.npz").write_bytes(b"not a zip")
+    assert icon.load_index(tmp_path / "broken.npz") is None
+    tiny_index(tmp_path / "b32.npz", clip="openai/clip-vit-base-patch32@abc")
+    assert icon.load_index(tmp_path / "b32.npz", clip=CLIP) is None
+    m = icon.match(None, unit(np.ones(768)), 0.5)
+    assert m == {"recognised": False, "score": None, "artwork": None}
+    idx_ok = tiny_index(tmp_path / "ok.npz")
+    assert icon.match(icon.load_index(tmp_path / "ok.npz"), np.ones(512), 0.5)["recognised"] is False  # wrong size
+    assert icon.match(icon.load_index(tmp_path / "ok.npz"), None, 0.5)["recognised"] is False
+    assert idx_ok.shape == (6, 768)
+
+
+def test_gallery_examples_are_known_without_an_index():
+    k = icon.known(EXAMPLES[EX])
+    assert k["recognised"] and k["score"] is None
+    assert k["artwork"]["artwork_id"] == EXAMPLES[EX]["artwork_id"] and k["artwork"]["artist"] == "Amedeo Modigliani"
+
+
+@pytest.mark.skipif(not icon.INDEX_FILE.exists(), reason="app/assets/wikiart_index.npz not built")
+def test_built_index_holds_every_gallery_example_at_similarity_one():
+    idx = icon.load_index(clip=CLIP)
+    assert idx is not None and len(idx) > 40_000
+    ids = idx.artwork_ids()
+    assert len(set(ids)) == len(ids)
+    for ex in EXAMPLES:
+        i = ids.index(ex["artwork_id"])
+        m = icon.match(idx, idx.embeddings[i], icon.DEFAULT_THRESHOLD)
+        assert m["recognised"] and m["score"] == pytest.approx(1.0, abs=1e-3)
+    assert np.allclose(np.linalg.norm(idx.embeddings[:500].astype(np.float32), axis=1), 1, atol=2e-3)
+
+
+# ================================================================ 2. sources: gathering and failures
+def test_gather_sources_links_wikidata_wikipedia_and_a_museum():
+    calls = []
+    s = icon.gather_sources(ART, get=fake_web(calls))
+    assert s.failed == []
+    kinds = [x.kind for x in s.items]
+    assert kinds == ["wikiart", "wikidata", "wikipedia", "wikipedia", "museum"]
+    wd = s.items[1]
+    assert wd.url == "https://www.wikidata.org/wiki/Q139401816"  # the 1909 work, not the 1913 one
+    assert "depicts: Paul Alexandre" in wd.text and "inception: 1909" in wd.text and "collection: Metropolitan" in wd.text
+    assert s.items[0].url == "https://www.wikiart.org/en/amedeo-modigliani/portrait-of-paul-alexandre-1909"
+    assert {x.title for x in s.items[2:4]} == {"Wikipedia (artwork): Portrait of Paul Alexandre",
+                                                "Wikipedia (artist): Amedeo Modigliani"}
+    assert s.items[4].url.startswith("https://www.metmuseum.org/") and "Portraits" in s.items[4].text
+
+
+def test_ambiguous_title_gives_no_artwork_link():
+    art = dict(ART, year="")  # without the year two works share the title: no artwork, only the artist
+    calls = []
+    s = icon.gather_sources(art, get=fake_web(calls))
+    assert [x.kind for x in s.items] == ["wikiart", "wikipedia"] and s.items[1].title.startswith("Wikipedia (artist)")
+
+
+@pytest.mark.parametrize("fail, missing", [(("wikidata.org",), "Wikidata"), (("wikipedia.org",), "Wikipedia"),
+                                           (("metmuseum.org",), "museum"),
+                                           (("wikidata.org", "wikipedia.org", "metmuseum.org"), "Wikidata")])
+def test_source_failure_is_reported_not_raised(fail, missing):
+    calls = []
+    s = icon.gather_sources(ART, get=fake_web(calls, fail=fail))
+    assert missing in s.failed
+    assert s.items[0].kind == "wikiart"  # the index metadata needs no network
+    assert all(f not in x.url for x in s.items[1:] for f in fail)
+
+
+def test_unexpected_json_is_a_failed_source():
+    s = icon.gather_sources(ART, get=lambda url, params=None: {"unexpected": True})
+    assert [x.kind for x in s.items] == ["wikiart"] and s.failed == ["Wikidata"]
+
+
+def test_http_get_uses_a_timeout_and_raises_on_http_errors(monkeypatch):
+    seen = {}
+
+    class R:
+        def raise_for_status(self):
+            raise RuntimeError("503")
+
+    import requests
+    monkeypatch.setattr(requests, "get", lambda url, **kw: seen.update(kw) or R())
+    with pytest.raises(RuntimeError):
+        icon.http_get("https://example.org")
+    assert seen["timeout"] == icon.TIMEOUT and "User-Agent" in seen["headers"]
+
+
+# ================================================================ 3. the AI analysis
+IMG = Image.new("RGB", (64, 48), (120, 80, 40))
+
+
+# ---- provider choice
+def test_provider_choice(monkeypatch):
+    assert icon.provider().name == "template"                                   # no key: template
+    assert icon.provider({"GEMINI_API_KEY": "k"}) == icon.Provider("gemini", icon.GEMINI_MODEL, key="k")
+    monkeypatch.setenv("ICON_GEMINI_MODEL", "gemini-3.8-flash")
+    assert icon.provider({"GEMINI_API_KEY": "k"}).model == "gemini-3.8-flash"
+    monkeypatch.setenv("ICON_LLM_PROVIDER", "Ollama")
+    o = icon.provider({"ICON_OLLAMA_URL": "http://gpu-box:11434/"})
+    assert (o.name, o.model, o.url, o.key) == ("ollama", "qwen2.5vl", "http://gpu-box:11434", None)
+    for v in ("none", "template", "openai"):
+        monkeypatch.setenv("ICON_LLM_PROVIDER", v)
+        assert icon.provider({"GEMINI_API_KEY": "k"}).name == "template"
+    assert icon.provider(SimpleNamespace(get=lambda k: (_ for _ in ()).throw(FileNotFoundError()))).name == "template"
+
+
+# ---- prompt and [n] citations
+def test_prompt_numbers_the_documents_and_asks_for_citations():
+    src = icon.gather_sources(ART, get=fake_web([])).items
+    prompt, docs = icon.build_prompt("Palette: #112233 40%", src, ART, "zh")
+    assert len(docs) == len(src) + 1 and docs[-1].kind == "level1"
+    for i, d in enumerate(docs, 1):
+        assert f"[{i}] {d.title}" in prompt
+    assert f"({src[0].url})" in prompt and "Palette: #112233 40%" in prompt
+    assert icon.L2 in prompt and icon.L3 in prompt and "Amedeo Modigliani, Portrait of Paul Alexandre (1909)" in prompt
+    assert "繁體中文" in prompt
+    assert "[1] or [2][3]" in icon.SYSTEM and "never add a fact" in icon.SYSTEM
+
+
+@pytest.mark.parametrize("text, want", [
+    ("A [1]. B [2][3], c. D.", [("A.", [0]), (" B,", [1, 2]), (" c.", []), (" D.", [])]),
+    ("Dated 1909 [1, 3-4].", [("Dated 1909.", [0, 2, 3])]),
+    ("Out of range [7]. Zero [0].", [("Out of range.", []), (" Zero.", [])]),
+    ("畫中人物是保羅 [1]。他坐著。年代為1909年 [2]。", [("畫中人物是保羅。", [0]), ("他坐著。", []), ("年代為1909年。", [1])]),
+    ("No citations at all.", [("No citations at all.", [])]),
+    ("Ends with a citation [2]", [("Ends with a citation", [1])]),
+])
+def test_parse_cited(text, want):
+    assert [(s.text, s.cites) for s in icon.parse_cited(text, 4)] == want
+
+
+def test_split_levels_strips_markdown_and_markers():
+    l2, l3 = icon.split_levels(f"{icon.L2}\n**A** [1].\n{icon.L3}\nB [2].", 3)
+    assert [(s.text, s.cites) for s in l2] == [("A.", [0])] and [(s.text, s.cites) for s in l3] == [("B.", [1])]
+    l2, l3 = icon.split_levels("Only level two [1].", 3)
+    assert l2[0].cites == [0] and l3 == []
+
+
+# ---- Gemini
+def test_gemini_matched_returns_cited_levels_2_and_3(gemini):
+    src = icon.gather_sources(ART, get=fake_web([])).items
+    a, docs = icon.analyse(IMG, "L1", src, ART, "en", GEMINI)
+    assert a.error is None and not a.unconfirmed and not a.template and a.provider == "gemini"
+    # a citation covers the text before it: ", shown seated." (from the image) and "[9]" (no such document) are uncited
+    assert [(s.text.strip(), s.cites) for s in a.level2] == [("The sitter is Paul Alexandre,", [0]),
+                                                             ("shown seated.", []), ("He wears a dark suit.", [])]
+    assert a.level3[0].cites == [1] and docs[1].kind == "wikidata"
+    (req,) = gemini.requests
+    assert req["model"] == "gemini-3.6-flash" and req["config"]["system_instruction"] == icon.SYSTEM
+    assert req["contents"][0] == {"inline": req["contents"][0]["inline"], "mime_type": "image/jpeg"}
+    assert "[2] Wikidata Q139401816" in req["contents"][1]
+    assert gemini.clients == [{"api_key": "test-key", "http_options": {"timeout": icon.LLM_TIMEOUT * 1000}}]
+
+
+def test_gemini_unmatched_gets_only_unconfirmed_hypotheses(gemini):
+    gemini.text = icon.L2 + "\nThe figure could be a saint [1].\n" + icon.L3 + "\nShould be dropped [1]."
+    a, docs = icon.analyse(IMG, "L1 text", [], None, "en", GEMINI)
+    prompt = gemini.requests[0]["contents"][1]
+    assert "not identified" in prompt and icon.L3 not in prompt and "[1] Level 1" in prompt
+    assert a.unconfirmed and a.level3 == [] and a.level2[0].cites == [0] and [d.kind for d in docs] == ["level1"]
+
+
+@pytest.mark.parametrize("raises, code", [(429, "rate"), (401, "auth"), (403, "auth"), (500, "api"), ("net", "connection")])
+def test_gemini_errors_fall_back_to_the_template(gemini, raises, code):
+    gemini.raises = ConnectionError("down") if raises == "net" else gemini.APIError(raises, "x")
+    src = icon.gather_sources(ART, get=fake_web([])).items
+    a, _ = icon.analyse(IMG, "L1", src, ART, "en", GEMINI)
+    assert a.error == code and a.template and a.level3 == []
+    assert [s.label for s in a.level2] == ["depicts", "inception", "collection", "summary", "museum_subjects"]
+
+
+def test_gemini_block_truncation_and_empty(gemini):
+    gemini.text, gemini.block_reason = "", "SAFETY"
+    assert icon.analyse(IMG, "L1", [], ART, "en", GEMINI)[0].error == "refused"
+    gemini.text, gemini.block_reason, gemini.finish = "", None, "SAFETY"
+    assert icon.analyse(IMG, "L1", [], ART, "en", GEMINI)[0].error == "refused"
+    gemini.text, gemini.finish = icon.L2 + "\nA [1]", "MAX_TOKENS"
+    a, _ = icon.analyse(IMG, "L1", [], ART, "en", GEMINI)
+    assert a.error == "truncated" and not a.template and a.level2[0].text == "A"
+    gemini.text, gemini.finish = "   ", "STOP"
+    a, _ = icon.analyse(IMG, "L1", [], ART, "en", GEMINI)
+    assert a.error == "empty" and a.template
+
+
+def test_answer_cache_reuses_only_identical_requests(gemini, monkeypatch):
+    """Keyed by the image's SHA-256 + provider + model + PROMPT_VERSION (+ a prompt hash: language, sources, Level 1)."""
+    src = icon.gather_sources(ART, get=fake_web([])).items
+    ask = lambda img=IMG, lang="en", prov=GEMINI, sha=None: icon.analyse(img, "L1", src, ART, lang, prov,  # noqa: E731
+                                                                         image_sha256=sha)[0]
+    first = ask()
+    assert len(gemini.requests) == 1 and first.level2
+    again = ask()
+    assert len(gemini.requests) == 1 and [s.text for s in again.level2] == [s.text for s in first.level2]  # cached
+    ask(img=Image.new("RGB", (64, 48), (10, 80, 40)))                       # another image
+    ask(lang="zh")                                                         # another language (prompt)
+    ask(prov=icon.Provider("gemini", "gemini-3.8-flash", key="test-key"))  # another model
+    ask(sha="a" * 64)                                                      # the app's upload hash
+    assert len(gemini.requests) == 5
+    ask(sha="a" * 64)
+    assert len(gemini.requests) == 5
+    monkeypatch.setattr(icon, "PROMPT_VERSION", "next")                    # a new prompt version
+    ask()
+    assert len(gemini.requests) == 6
+    key = icon.answer_key("a" * 64, GEMINI, "p")
+    assert key[:4] == ("a" * 64, "gemini", "gemini-3.6-flash", "next") and len(key[4]) == 64
+
+
+def test_answer_cache_skips_errors_and_is_bounded(gemini, monkeypatch):
+    gemini.raises = gemini.APIError(429, "x")
+    icon.analyse(IMG, "L1", [], ART, "en", GEMINI); icon.analyse(IMG, "L1", [], ART, "en", GEMINI)
+    assert len(gemini.requests) == 2  # a failure is asked again
+    gemini.raises, gemini.text, gemini.finish = None, icon.L2 + "\nA [1]", "MAX_TOKENS"
+    icon.analyse(IMG, "L1", [], ART, "en", GEMINI); icon.analyse(IMG, "L1", [], ART, "en", GEMINI)
+    assert len(gemini.requests) == 4  # so is a cut-off answer
+    gemini.finish = "STOP"
+    monkeypatch.setattr(icon, "ANSWER_CACHE_MAX", 2)
+    for i in range(3):
+        icon.analyse(IMG, "L1", [], ART, "en", GEMINI, image_sha256=str(i))
+    assert len(icon._ANSWERS) == 2 and ("0", "gemini") not in {k[:2] for k in icon._ANSWERS}  # oldest dropped
+    src = (APP / "iconography.py").read_text(encoding="utf-8")
+    assert "open(" not in src.split("_ANSWERS: OrderedDict")[1].split("def analyse")[0]  # memory only
+
+
+def _real_genai():
+    try:
+        import google.genai  # noqa: F401
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _http_429(monkeypatch, seen):
+    """Mock only the HTTP layer under the real google-genai client: every request gets Gemini's 429 response."""
+    for name in ("httpx", "httpx2"):
+        try:
+            mod = __import__(name)
+        except ImportError:
+            continue
+
+        def handle(self, request, mod=mod):
+            seen.append(str(request.url).split("?")[0])
+            assert "generativelanguage.googleapis.com" in str(request.url)
+            return mod.Response(429, request=request, json={"error": {
+                "code": 429, "status": "RESOURCE_EXHAUSTED", "message": "Resource has been exhausted (e.g. check quota)."}})
+        monkeypatch.setattr(mod.HTTPTransport, "handle_request", handle)
+
+
+@pytest.mark.skipif(not _real_genai(), reason="google-genai is not installed")
+def test_real_client_429_is_rate_and_falls_back(monkeypatch):
+    seen = []
+    _http_429(monkeypatch, seen)
+    src = icon.gather_sources(ART, get=fake_web([])).items
+    a, _ = icon.analyse(IMG, "L1", src, ART, "en", icon.Provider("gemini", icon.GEMINI_MODEL, key="dummy"))
+    assert seen == [f"https://generativelanguage.googleapis.com/v1/models/{icon.GEMINI_MODEL}:generateContent"]
+    assert a.error == "rate" and a.template and a.level2[0].label == "depicts" and a.level3 == []
+
+
+@pytest.mark.skipif(not _real_genai(), reason="google-genai is not installed")
+@pytest.mark.parametrize("lang", LANGS)
+def test_real_client_429_page_shows_reason_and_template(gallery_app, monkeypatch, lang):
+    seen = []
+    _http_429(monkeypatch, seen)
+    monkeypatch.setattr(icon, "http_get", fake_web([]))
+    monkeypatch.setenv("GEMINI_API_KEY", "dummy")
+    at = open_example(gallery_app, lang)
+    ai_box(at)[0].check().run()
+    assert not at.exception, at.exception
+    html = html_of(at)
+    assert len(seen) == 1
+    assert escape(i18n.t(lang, "icon_ai_rate")) in html and escape(i18n.t(lang, "icon_tpl_h")) in html
+    assert f"<b>{escape(i18n.t(lang, 'icon_f_depicts'))}</b>: Paul Alexandre" in html
+    assert escape(i18n.t(lang, "icon_tpl_l3_none")) in html and escape(i18n.t(lang, "icon_ai_l3")) not in html
+
+
+def test_gemini_sdk_missing_falls_back(monkeypatch):
+    monkeypatch.setitem(sys.modules, "google", None)  # import fails
+    a, _ = icon.analyse(IMG, "L1", [], ART, "en", GEMINI)
+    assert a.template and a.error == "api"
+
+
+# ---- Ollama
+def test_ollama_request_and_answer(monkeypatch):
+    sent = []
+
+    def post(url, payload):
+        sent.append((url, payload))
+        return {"message": {"role": "assistant", "content": GOOD}, "done_reason": "stop"}
+    monkeypatch.setattr(icon, "http_post", post)
+    src = icon.gather_sources(ART, get=fake_web([])).items
+    a, _ = icon.analyse(IMG, "L1", src, ART, "zh", OLLAMA)
+    (url, payload), = sent
+    assert url == "http://localhost:11434/api/chat" and payload["model"] == "qwen2.5vl" and payload["stream"] is False
+    system, user = payload["messages"]
+    assert system == {"role": "system", "content": icon.SYSTEM} and len(user["images"]) == 1 and "繁體中文" in user["content"]
+    assert a.provider == "ollama" and a.level2[0].cites == [0] and a.level3[0].cites == [1] and a.error is None
+
+
+def test_ollama_unreachable_falls_back(monkeypatch):
+    monkeypatch.setattr(icon, "http_post", lambda url, payload: (_ for _ in ()).throw(ConnectionError("refused")))
+    a, _ = icon.analyse(IMG, "L1", [], ART, "en", OLLAMA)
+    assert a.error == "connection" and a.template
+    monkeypatch.setattr(icon, "http_post", lambda url, payload: {"message": {"content": icon.L2 + " A [1]"},
+                                                                 "done_reason": "length"})
+    assert icon.analyse(IMG, "L1", [], ART, "en", OLLAMA)[0].error == "truncated"
+
+
+# ---- template (no model)
+def test_template_level2_lists_source_facts_with_citations(gemini):
+    src = icon.gather_sources(ART, get=fake_web([])).items
+    a, docs = icon.analyse(IMG, "L1", src, ART, "en", TEMPLATE)
+    assert a.template and a.error is None and a.level3 == [] and gemini.requests == []  # nothing sent to a model
+    got = [(s.label, s.text, docs[s.cites[0]].kind) for s in a.level2]
+    assert got == [("depicts", "Paul Alexandre", "wikidata"), ("inception", "1909", "wikidata"),
+                   ("collection", "Metropolitan Museum of Art", "wikidata"),
+                   ("summary", "Portrait of Paul Alexandre is described here.", "wikipedia"),
+                   ("museum_subjects", "Portraits", "museum")]
+    assert all(slug in icon.FACT_SLUGS for slug, *_ in got)
+    a, _ = icon.analyse(IMG, "L1", [], None, "en", TEMPLATE)  # unmatched: nothing to list
+    assert a.level2 == [] and a.unconfirmed
+
+
+def test_no_anthropic_left():
+    assert "anthropic" not in (APP / "iconography.py").read_text(encoding="utf-8").lower()
+    assert "anthropic" not in (APP / "requirements.txt").read_text(encoding="utf-8").lower()
+    assert "anthropic" not in (ROOT / "streamlit_cloud/requirements.txt").read_text(encoding="utf-8").lower()
+
+
+# ================================================================ the app
+def html_of(at):
+    return " ".join(m.value for m in at.markdown)
+
+
+@pytest.fixture
+def gallery_app(monkeypatch):
+    from streamlit.testing.v1 import AppTest
+    import streamlit as st
+    monkeypatch.setenv("APP_MODE", "gallery")
+    st.cache_data.clear()
+    st.cache_resource.clear()
+    at = AppTest.from_file(str(APP / "streamlit_app.py"), default_timeout=120)
+    return at
+
+
+def open_example(at, lang, i=EX):
+    at.run()
+    if lang != "en":
+        at.radio(key="lang").set_value(lang).run()
+    at.button(key=f"ex_{i}").click().run()
+    assert not at.exception, at.exception
+    return at
+
+
+def ai_box(at):
+    return [c for c in at.checkbox if c.key and c.key.startswith("icon_ai_")]
+
+
+@pytest.mark.parametrize("lang", LANGS)
+@pytest.mark.parametrize("prov", ["gemini", "ollama", "template"])
+def test_opt_in_off_by_default_and_no_network(gallery_app, gemini, monkeypatch, lang, prov):
+    calls = []
+    monkeypatch.setattr(icon, "http_get", lambda *a, **k: calls.append(a) or {})
+    monkeypatch.setattr(icon, "http_post", lambda *a, **k: calls.append(a) or {})
+    if prov == "gemini":
+        monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    elif prov == "ollama":
+        monkeypatch.setenv("ICON_LLM_PROVIDER", "ollama")
+    at = open_example(gallery_app, lang)
+    box = ai_box(at)
+    want_label = {"gemini": i18n.t(lang, "icon_ai_opt_in", provider=f"Google Gemini, {icon.GEMINI_MODEL}"),
+                  "ollama": i18n.t(lang, "icon_ai_opt_in", provider=f"Ollama, {icon.OLLAMA_MODEL}"),
+                  "template": i18n.t(lang, "icon_ai_opt_in_template")}[prov]
+    assert len(box) == 1 and box[0].value is False and box[0].label == want_label
+    note = {"gemini": i18n.t(lang, "icon_ai_x_gemini", model=icon.GEMINI_MODEL),
+            "ollama": i18n.t(lang, "icon_ai_x_ollama", url=icon.OLLAMA_URL, model=icon.OLLAMA_MODEL),
+            "template": i18n.t(lang, "icon_ai_x_template")}[prov]
+    html = html_of(at)
+    assert escape(note) in html and escape(i18n.t(lang, "icon_l2_note")) in html
+    assert calls == [] and gemini.requests == [] and gemini.clients == []
+    assert at.text_area[0].label == i18n.t(lang, "icon_l3_box")  # the participant's own box is still there
+
+
+@pytest.mark.parametrize("lang", LANGS)
+def test_gemini_opt_in_shows_cited_levels_2_and_3_above_the_own_box(gallery_app, gemini, monkeypatch, lang):
+    monkeypatch.setattr(icon, "http_get", fake_web([]))
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    at = open_example(gallery_app, lang)
+    ai_box(at)[0].check().run()
+    assert not at.exception, at.exception
+    html = html_of(at)
+    assert escape(i18n.t(lang, "icon_ai_l2", provider=f"Google Gemini, {icon.GEMINI_MODEL}")) in html
+    assert escape(i18n.t(lang, "icon_ai_l3")) in html
+    assert "The sitter is Paul Alexandre,<sup>" in html and "Painted in 1909.<sup>" in html
+    assert 'href="https://www.wikiart.org/en/amedeo-modigliani/portrait-of-paul-alexandre-1909"' in html
+    assert 'href="https://www.wikidata.org/wiki/Q139401816"' in html
+    assert ">[1]</a></sup>" in html and ">[2]</a></sup>" in html and "[9]" not in html
+    assert escape(i18n.t(lang, "icon_sources_h")) in html
+    assert escape(i18n.t(lang, "icon_ai_uncited")) in html  # "He wears a dark suit [9]": no such document
+    assert escape(i18n.t(lang, "icon_l2_note")) in html  # the example's own metadata stays
+    assert at.text_area[0].label == i18n.t(lang, "icon_l3_box")
+    assert html.index(escape(i18n.t(lang, "icon_ai_l3"))) < html.index(escape(i18n.t(lang, "icon_l3_private")))
+    assert len(gemini.requests) == 1
+    assert ("繁體中文" in gemini.requests[0]["contents"][1]) == (lang == "zh")
+    at.run()  # a rerun reuses the session's answer
+    assert len(gemini.requests) == 1
+
+
+@pytest.mark.parametrize("lang", LANGS)
+def test_template_opt_in_lists_facts_and_no_level3(gallery_app, gemini, monkeypatch, lang):
+    monkeypatch.setattr(icon, "http_get", fake_web([]))
+    at = open_example(gallery_app, lang)
+    ai_box(at)[0].check().run()
+    assert not at.exception, at.exception
+    html = html_of(at)
+    assert escape(i18n.t(lang, "icon_tpl_h")) in html and escape(i18n.t(lang, "icon_tpl_l3_none")) in html
+    assert f"<b>{escape(i18n.t(lang, 'icon_f_depicts'))}</b>: Paul Alexandre" in html
+    assert escape(i18n.t(lang, "icon_ai_l3")) not in html and gemini.requests == []
+
+
+def test_gemini_rate_limit_shows_the_template_with_a_note(gallery_app, gemini, monkeypatch):
+    monkeypatch.setattr(icon, "http_get", fake_web([]))
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    gemini.raises = gemini.APIError(429, "RESOURCE_EXHAUSTED")
+    at = open_example(gallery_app, "en")
+    ai_box(at)[0].check().run()
+    html = html_of(at)
+    assert escape(i18n.t("en", "icon_ai_rate")) in html and escape(i18n.t("en", "icon_tpl_h")) in html
+    assert "<b>Depicts</b>: Paul Alexandre" in html
+
+
+def test_opt_in_with_sources_offline_still_answers(gallery_app, gemini, monkeypatch):
+    def offline(*a, **k):
+        raise ConnectionError("offline")
+    monkeypatch.setattr(icon, "http_get", offline)
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    at = open_example(gallery_app, "en")
+    ai_box(at)[0].check().run()
+    assert not at.exception, at.exception
+    assert escape(i18n.t("en", "icon_sources_failed", names="Wikidata")) in html_of(at)
+    prompt = gemini.requests[0]["contents"][1]
+    assert "[1] WikiArt:" in prompt and "[2] Level 1" in prompt and "[3]" not in prompt
+
+
+@pytest.mark.parametrize("lang", LANGS)
+@pytest.mark.parametrize("prov", ["gemini", "ollama", "template"])
+def test_privacy_wording_names_the_provider(gallery_app, gemini, monkeypatch, lang, prov):
+    if prov == "gemini":
+        monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    elif prov == "ollama":
+        monkeypatch.setenv("ICON_LLM_PROVIDER", "ollama")
+    at = gallery_app
+    at.run()
+    if lang != "en":
+        at.radio(key="lang").set_value(lang).run()
+    at.radio(key="page").set_value("about").run()
+    want = {"gemini": i18n.t(lang, "privacy_ai_gemini"), "ollama": i18n.t(lang, "privacy_ai_ollama", url=icon.OLLAMA_URL),
+            "template": i18n.t(lang, "privacy_ai_template")}[prov]
+    html = html_of(at)
+    assert escape(i18n.t(lang, "about_privacy") + " " + want) in html
+    others = {"gemini", "ollama", "template"} - {prov}
+    for o in others:
+        assert escape(i18n.t(lang, f"privacy_ai_{o}", url=icon.OLLAMA_URL) if o == "ollama"
+                      else i18n.t(lang, f"privacy_ai_{o}")) not in html
+    if prov == "gemini":
+        assert "Google" in want and ("improve" in want or "改善" in want)
+
+
+def test_study_app_does_not_use_the_ai_analysis():
+    tree = ast.parse((ROOT / "study" / "study_app.py").read_text(encoding="utf-8"))
+    mods = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names} | \
+        {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
+    assert not mods & {"iconography", "streamlit_app", "google.genai", "requests"}
+
+
+def _full_live_ready():
+    try:
+        import torch  # noqa: F401
+        import inference as inf
+        from huggingface_hub import try_to_load_from_cache
+        cached = try_to_load_from_cache(inf.CLIP_MODEL, "pytorch_model.bin", revision=inf.CLIP_REVISION)
+        return isinstance(cached, str) and icon.INDEX_FILE.exists()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+@pytest.mark.skipif(not _full_live_ready(), reason="needs torch, the cached CLIP checkpoint and the built index")
+def test_full_mode_upload_of_a_resaved_example_is_identified(monkeypatch):
+    """Full mode, live inference: a JPEG re-save of an example (not byte-identical) matches its index entry; with
+    the AI box unticked nothing is sent."""
+    import io
+    import requests
+    from streamlit.testing.v1 import AppTest
+    import streamlit as st
+    monkeypatch.setenv("APP_MODE", "full"); monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    monkeypatch.delenv("ICON_MATCH_THRESHOLD", raising=False)
+    sent = []
+    real = requests.Session.request
+
+    def guard(self, method, url, *a, **k):
+        if "huggingface.co" in str(url) or "hf.co" in str(url):
+            return real(self, method, url, *a, **k)
+        sent.append(url)
+        raise AssertionError(f"network request with the AI box unticked: {url}")
+    monkeypatch.setattr(requests.Session, "request", guard)
+    monkeypatch.setattr(icon, "http_get", lambda url, params=None: sent.append(url))
+    st.cache_data.clear(); st.cache_resource.clear()
+    # the full engine (GPU when available) must not outlive this test: engine() is cached without a mode key
+    try:
+        _full_mode_upload_checks(AppTest, sent)
+    finally:
+        st.cache_data.clear(); st.cache_resource.clear()
+
+
+def _full_mode_upload_checks(AppTest, sent):
+    at = AppTest.from_file(str(APP / "streamlit_app.py"), default_timeout=900); at.run()
+    import io
+    b = io.BytesIO(); Image.open(EXAMPLES[EX]["path"]).convert("RGB").save(b, "JPEG", quality=90)
+    at.file_uploader(key="upload").set_value(("photo.jpg", b.getvalue(), "image/jpeg")).run()
+    assert not at.exception and not at.error, (at.exception, [e.value for e in at.error])
+    html = html_of(at)
+    assert escape(i18n.t("en", "icon_not_recognised")) not in html
+    import re
+    m = re.search(r"Identified as: Amedeo Modigliani — Portrait of Paul Alexandre \(1909\) \(similarity ([01]\.\d{3})\)", html)
+    assert m and float(m.group(1)) >= icon.DEFAULT_THRESHOLD
+    assert ai_box(at)[0].value is False and sent == []
+    assert escape(i18n.t("en", "icon_not_recognised_tip")) not in html
+    noise = Image.fromarray(np.random.default_rng(0).integers(0, 255, (300, 400, 3), dtype=np.uint8))
+    b = io.BytesIO(); noise.save(b, "PNG")
+    at.file_uploader(key="upload").set_value(("noise.png", b.getvalue(), "image/png")).run()
+    assert not at.exception and not at.error, (at.exception, [e.value for e in at.error])
+    html = html_of(at)
+    for k in ("icon_not_recognised", "icon_not_recognised_tip"):  # the tip comes with an index only
+        assert escape(i18n.t("en", k)) in html, k
+    assert escape(i18n.t("en", "icon_no_index")) not in html and sent == []
+
+
+
+def test_api_key_files_are_never_committed_or_bundled():
+    import subprocess
+    if subprocess.run(["git", "rev-parse"], cwd=ROOT, capture_output=True).returncode != 0:
+        pytest.skip("not inside a git repository (an extracted bundle)")
+    for p in ("app/.streamlit/secrets.toml", "app/assets/wikiart_index.npz"):
+        assert subprocess.run(["git", "check-ignore", "-q", p], cwd=ROOT).returncode == 0, p
+    pkg = (APP / "package.sh").read_text(encoding="utf-8")
+    assert 'find "$STAGE" -name secrets.toml -delete' in pkg and 'rm -f "$STAGE/app/assets/wikiart_index.npz"' in pkg

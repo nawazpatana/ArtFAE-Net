@@ -23,6 +23,8 @@ TEMPLATES = {  # dynamic key template (the variable part as {}) -> every value i
     "pct_{}": ["luminance", "saturation", "warm", "cool"],
     "row_{}": ["baseline", "b32", "l14_r1", "primary"],
     "aes_g_{}": ["harmony", "balance", "complexity", "contrast"], "aes_x_{}": ["harmony", "balance", "complexity", "contrast"],
+    "icon_f_{}": ["depicts", "main_subject", "iconclass", "commissioned_by", "inception", "location", "collection",
+                  "summary", "museum_subjects"],  # iconography.FACT_SLUGS (template Level 2 labels)
 }
 APP_DIRS = [d for d in (ROOT / "app", ROOT / "artfae_demo" / "app") if (d / "i18n.py").exists()]
 

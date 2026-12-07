@@ -26,6 +26,7 @@ import core  # noqa: E402  (torch-free; puts the repository's src/ on sys.path)
 import i18n  # noqa: E402
 import ui  # noqa: E402
 import visual  # noqa: E402  (torch-free: palette, aesthetic properties, map comparison)
+import iconography as icon  # noqa: E402  (torch-free: artwork identification, sources, the opt-in LLM analysis)
 
 APP_MODE = core.app_mode(st.secrets)
 GALLERY = APP_MODE == "gallery"          # examples only, torch-free
@@ -132,6 +133,74 @@ def visuals(data: bytes, r: dict) -> dict:
     if r.get("palette") is not None:
         return {"palette": r["palette"], "aesthetic": r["aesthetic"]}
     return visual_live(data)
+
+
+# ---------------------------------------------------------------- iconography (Panofsky levels 2 and 3)
+ICON_THRESHOLD = icon.threshold(st.secrets)
+ICON_PROVIDER = icon.provider(st.secrets)  # gemini (GEMINI_API_KEY) | ollama | template (no model)
+
+
+@st.cache_resource(show_spinner=False)
+def icon_index(app_mode: str):  # app_mode: the cache key (Streamlit hashes passed arguments only)
+    """The artwork index (scripts/build_wikiart_index.py), or None: then every upload is "not recognised".
+    Loaded in full mode only (the local demo). Gallery and cloud_live (Streamlit Cloud) never load it: the file is
+    gitignored, so it is not deployed, and cloud_live has no memory to spare under its 2 GB budget
+    (tests/test_cloud_live.py, peak RSS); there the 12 examples are known by their artwork ID."""
+    if app_mode != "full":
+        return None
+    return icon.load_index(clip=f"{inf.CLIP_MODEL}@{inf.CLIP_REVISION}")
+
+
+@st.cache_data(show_spinner=False)
+def example_by_sha() -> dict:
+    """SHA-256 of each example file -> its index in EXAMPLES: an upload of an example's exact bytes is that example.
+    From gallery.json where it is loaded anyway (gallery, cloud_live), else by hashing the 12 files once."""
+    if PRECOMPUTED:
+        by_file = {ex["file"]: i for i, ex in enumerate(EXAMPLES)}
+        return {e["sha256"]: by_file[f] for f, e in precomputed._data()[0]["examples"].items() if f in by_file}
+    return {hashlib.sha256(file_bytes(ex["path"])).hexdigest(): i for i, ex in enumerate(EXAMPLES)}
+
+
+@st.cache_resource(show_spinner=False)
+def source_store() -> dict:
+    """artwork ID -> icon.Sources, shared by all sessions; only complete results are kept, so a source that was
+    unreachable is tried again next time. Filled only after the opt-in box is ticked."""
+    return {}
+
+
+def icon_sources(art: dict):
+    store = source_store()
+    if art["artwork_id"] in store:
+        return store[art["artwork_id"]]
+    s = icon.gather_sources(art)
+    if not s.failed:
+        store[art["artwork_id"]] = s
+    return s
+
+
+def provider_label() -> str:
+    """The model named in the opt-in label and the Level 2 heading."""
+    p = ICON_PROVIDER
+    return f"Google Gemini, {p.model}" if p.name == "gemini" else f"Ollama, {p.model}" if p.name == "ollama" else ""
+
+
+def ai_privacy() -> str:
+    """The privacy sentence for the provider actually configured (upload notice and About page)."""
+    if ICON_PROVIDER.name == "gemini":
+        return tr("privacy_ai_gemini")
+    if ICON_PROVIDER.name == "ollama":
+        return tr("privacy_ai_ollama", url=ICON_PROVIDER.url)
+    return tr("privacy_ai_template")
+
+
+def identify(data: bytes, r: dict, example) -> dict:
+    """Gallery examples by artwork ID; uploads by CLIP similarity to the index (icon.match)."""
+    sha = hashlib.sha256(data).hexdigest() if example is None else None
+    if sha in example_by_sha():
+        example = EXAMPLES[example_by_sha()[sha]]
+    if example is not None:
+        return icon.known(example)
+    return icon.match(icon_index(APP_MODE), r.get("embedding"), ICON_THRESHOLD)
 
 
 def parts(ex):
@@ -278,7 +347,8 @@ def join_list(items):
 
 def scope_html():
     return (f'<div class="af-note">{ui.esc(tr("scope_note", emotions=join_list([emo(e) for e in EMOS])))}'
-            f'<div class="af-muted" style="margin-top:.45rem">{ui.esc(tr("upload_privacy"))}</div></div>')
+            f'<div class="af-muted" style="margin-top:.45rem">{ui.esc(tr("upload_privacy"))}</div>'
+            f'<div class="af-muted af-ai-privacy" style="margin-top:.3rem">{ui.esc(ai_privacy())}</div></div>')
 
 
 def upload_bar():
@@ -289,7 +359,9 @@ def upload_bar():
             with st.container(key="gallery_mode_note"):
                 st.info(tr("gallery_mode_note"))
             st.markdown(scope_html().replace(f'<div class="af-muted" style="margin-top:.45rem">'
-                                             f'{ui.esc(tr("upload_privacy"))}</div>', ""), unsafe_allow_html=True)
+                                             f'{ui.esc(tr("upload_privacy"))}</div>', "").replace(
+                f'<div class="af-muted af-ai-privacy" style="margin-top:.3rem">{ui.esc(ai_privacy())}</div>', ""),
+                unsafe_allow_html=True)
             return
         c1, c2 = st.columns([3, 2], gap="large")
         with c1:
@@ -445,7 +517,7 @@ def results(data, img, r, example):
                                                 tr("vs_axis")), theme=None, config={"displayModeBar": False},
                                 key=f"vs_{key}")
         details_tabs(img, r, key, data)
-        iconology(r, visuals(data, r), example, key)
+        iconology(r, visuals(data, r), example, key, data, img)
     scroll_to_results()
 
 
@@ -590,8 +662,95 @@ def aesthetic_properties(meas):
                                     + ui.attr_rows(rows), tr(f"aes_g_{g}")), unsafe_allow_html=True)
 
 
-def iconology(r, V, example, key):
-    """Panofsky's three levels: an automatic pre-iconographic description, the metadata (gallery only) and the
+def level1_text(r, V) -> str:
+    """Level 1 in English, as a document the AI analysis may cite (the page itself shows it in the UI language)."""
+    a = dict(zip(inf.NAMES, r["attrs"]))
+    order = sorted(range(len(EMOS)), key=lambda i: -r["probs"][i])
+    return "\n".join([
+        "Palette (share of the image): " + ", ".join(f'{c["hex"]} {c["share"] * 100:.0f}%' for c in V["palette"]),
+        "Visual description: " + r["description"],
+        "Visual attributes: " + "; ".join(f"{i18n.attribute('en', k)} {fmt_value(k, a[k])}" for k in KEY_ATTRS),
+        "Expressional qualities (the emotion model's estimate of how ArtEmis annotators would respond): "
+        + ", ".join(f"{i18n.emotion('en', EMOS[i])} {r['probs'][i] * 100:.1f}%" for i in order),
+    ])
+
+
+def cited_html(segments, docs) -> str:
+    """AI text with a numbered link after each cited passage; passages without a citation are marked as such."""
+    out = []
+    for s in segments:
+        body = ui.esc(s.text).replace("\n\n", "</p><p>").replace("\n", "<br>")
+        if s.label:  # a template fact: "<label>: value", one per line
+            body = ("<br>" if out else "") + f'<b>{ui.esc(tr(f"icon_f_{s.label}"))}</b>: {body}'
+        if s.cites:
+            refs = "".join(
+                f'<sup><a href="{ui.esc(docs[i].url)}" target="_blank" rel="noopener" title="{ui.esc(docs[i].title)}">'
+                f'[{i + 1}]</a></sup>' if docs[i].url else f'<sup title="{ui.esc(docs[i].title)}">[{i + 1}]</sup>'
+                for i in s.cites if i < len(docs))
+            out.append(body + refs)
+        else:
+            out.append(f'<span class="af-uncited" title="{ui.esc(tr("icon_ai_uncited"))}">{body}</span>')
+    return f'<div class="af-ai"><p>{"".join(out)}</p></div>'
+
+
+def sources_html(docs, failed) -> str:
+    items = "".join(f'<li>{ui.esc(d.title)}' + (f' · <a href="{ui.esc(d.url)}" target="_blank" rel="noopener">'
+                                                f'{ui.esc(d.url)}</a>' if d.url else "") + "</li>" for d in docs)
+    miss = (f'<p class="af-muted" style="margin:.3rem 0 0 0">{ui.esc(tr("icon_sources_failed", names=join_list(failed)))}'
+            f'</p>') if failed else ""
+    return f'<div class="af-section">{ui.esc(tr("icon_sources_h"))}</div><ol class="af-sources">{items}</ol>{miss}'
+
+
+def icon_ai(img, r, V, ident, key, data=None):
+    """Gather the sources (recognised artworks only) and ask the model, once per image, language and model setting;
+    the answer is kept in this session only. Called only when the opt-in box is ticked."""
+    memo = ss.setdefault("icon_ai", {})
+    k = (key, L, r["mode"], bool(r["prior_correction"]), ICON_PROVIDER.name, ICON_PROVIDER.model)
+    if k not in memo:
+        with st.spinner(tr("icon_ai_working")):
+            art = ident["artwork"]
+            src = icon_sources(art) if art else icon.Sources()
+            analysis, docs = icon.analyse(img, level1_text(r, V), src.items, art, L, ICON_PROVIDER,
+                                          image_sha256=hashlib.sha256(data).hexdigest() if data is not None else None)
+            memo[k] = (analysis, docs, src.failed)
+    return memo[k]
+
+
+def icon_ai_status(a) -> str:
+    if a.error == "auth":
+        msg = tr("icon_ai_auth")
+    elif a.error == "rate":
+        msg = tr("icon_ai_rate")
+    elif a.error == "refused":
+        msg = tr("icon_ai_refused")
+    elif a.error == "truncated":
+        msg = tr("icon_ai_truncated")
+    elif a.error:
+        msg = tr("icon_ai_error")
+    else:
+        return ""
+    return f'<p class="af-muted" style="margin:.3rem 0"><b>{ui.esc(msg)}</b></p>'
+
+
+def identification_html(ident, example) -> str:
+    """The upload's identification line (gallery examples show their metadata instead)."""
+    if ident["recognised"]:
+        a = ident["artwork"]
+        who = ui.caption_text(a["artist"], a["title"] or tr("untitled"), a["year"])
+        score, t = f'{ident["score"]:.3f}', f"{ICON_THRESHOLD:.2f}"
+        return (f'<p style="margin:0"><b>{ui.esc(tr("icon_match", who=who, score=score))}</b></p>'
+                f'<p class="af-muted" style="margin:.2rem 0 0 0">{ui.esc(tr("icon_match_x", t=t))}</p>')
+    if icon_index(APP_MODE) is None:  # no index (gallery, cloud_live, or not built): a better image would not help
+        return (f'<p style="margin:0"><b>{ui.esc(tr("icon_not_recognised"))}</b></p>'
+                f'<p class="af-muted" style="margin:.2rem 0 0 0">{ui.esc(tr("icon_no_index"))}</p>')
+    return (f'<p style="margin:0"><b>{ui.esc(tr("icon_not_recognised"))}</b></p>'
+            f'<p class="af-muted" style="margin:.2rem 0 0 0">{ui.esc(tr("icon_not_recognised_x", t=f"{ICON_THRESHOLD:.2f}"))}</p>'
+            f'<p class="af-muted" style="margin:.2rem 0 0 0">{ui.esc(tr("icon_not_recognised_tip"))}</p>')
+
+
+def iconology(r, V, example, key, data=None, img=None):
+    """Panofsky's three levels: an automatic pre-iconographic description; the identification, metadata and (opt-in)
+    an AI iconographic analysis with cited sources; an AI draft of the iconological interpretation (opt-in) above the
     participant's own interpretation (a text box that is never stored, logged or downloaded)."""
     with st.container(key="iconology"):
         section(tr("icon_h"), tr("icon_intro"))
@@ -616,12 +775,49 @@ def iconology(r, V, example, key):
             src = (f'<div class="af-muted"><a href="{ui.esc(m["source"])}" target="_blank" rel="noopener">'
                    f'{ui.esc(tr("icon_source"))}</a></div>') if m.get("source") else ""
             l2 = ui.definition_list(rows) + f'<p style="margin:.4rem 0 .3rem 0"><b>{ui.esc(tr("icon_l2_note"))}</b></p>' + src
+        ident = identify(data, r, example) if data is not None else icon.known(example) if example else \
+            {"recognised": False, "score": None, "artwork": None}
+        if not example:
+            l2 = identification_html(ident, example)
+        # opt-in, off by default: nothing leaves this computer (no source lookup, no AI request) unless it is ticked
+        p = ICON_PROVIDER
+        if p.name == "gemini":
+            note, label = tr("icon_ai_x_gemini", model=p.model), tr("icon_ai_opt_in", provider=provider_label())
+        elif p.name == "ollama":
+            note, label = tr("icon_ai_x_ollama", url=p.url, model=p.model), tr("icon_ai_opt_in", provider=provider_label())
         else:
-            l2 = f'<p style="margin:0"><b>{ui.esc(tr("icon_l2_upload"))}</b></p>'
+            note, label = tr("icon_ai_x_template"), tr("icon_ai_opt_in_template")
+        with st.container(key="icon_ai_box"):
+            st.markdown(f'<div class="af-note">{ui.esc(note)}</div>', unsafe_allow_html=True)
+            consent = st.checkbox(label, value=False, key=f"icon_ai_{key}", disabled=img is None)
+        ai = icon_ai(img, r, V, ident, key, data) if consent and img is not None else None
+        if ai:
+            analysis, docs, failed = ai
+            if analysis.template:
+                head = tr("icon_tpl_h")
+                empty = tr("icon_tpl_empty") if ident["recognised"] else tr("icon_tpl_unmatched")
+            else:
+                head = tr("icon_ai_unconfirmed") if analysis.unconfirmed else tr("icon_ai_l2", provider=provider_label())
+                empty = ""
+            body = cited_html(analysis.level2, docs) if analysis.level2 else \
+                (f'<p class="af-muted" style="margin:.2rem 0">{ui.esc(empty)}</p>' if empty else "")
+            l2 += (f'<div class="af-section">{ui.esc(head)}</div>' + icon_ai_status(analysis) + body
+                   + (sources_html([d for d in docs if d.kind != "level1"], failed) if ident["recognised"] else ""))
         st.markdown(ui.level(tr("icon_l2_h"), tr("icon_l2_x"), l2), unsafe_allow_html=True)
-        st.markdown(ui.level(tr("icon_l3_h"), tr("icon_l3_x"), f'<span class="af-private">{ui.esc(tr("icon_l3_private"))}</span>'),
+        l3 = ""
+        if ai:
+            if analysis.level3:
+                l3 = (f'<div class="af-section">{ui.esc(tr("icon_ai_l3"))}</div>'
+                      f'<p class="af-muted" style="margin:0 0 .3rem 0">{ui.esc(tr("icon_ai_l3_x"))}</p>'
+                      + cited_html(analysis.level3, docs))
+            elif analysis.template:
+                l3 = f'<p class="af-muted" style="margin:0 0 .5rem 0">{ui.esc(tr("icon_tpl_l3_none"))}</p>'
+            elif not analysis.error:
+                l3 = f'<p class="af-muted" style="margin:0 0 .5rem 0">{ui.esc(tr("icon_ai_l3_none"))}</p>'
+        st.markdown(ui.level(tr("icon_l3_h"), tr("icon_l3_x"),
+                             l3 + f'<span class="af-private">{ui.esc(tr("icon_l3_private"))}</span>'),
                     unsafe_allow_html=True)
-        # session memory only: not part of the JSON record, never logged or written anywhere
+        # session memory only: not part of the JSON record, never logged or saved anywhere
         st.text_area(tr("icon_l3_box"), key=f"icon_note_{key}", max_chars=3000, height=120)
 
 
@@ -763,7 +959,7 @@ def page_about():
         st.markdown(ui.card(ui.esc(tr("about_subjective")), tr("about_subjective_h")), unsafe_allow_html=True)
     st.markdown(ui.card(ui.esc(tr("about_changelog")).replace("\n\n", "<br><br>"), tr("about_changelog_h")),
                 unsafe_allow_html=True)
-    st.markdown(ui.card(ui.esc(tr("about_context")) + f'<div class="af-muted" style="margin-top:.6rem">{ui.esc(tr("about_privacy"))}</div>',
+    st.markdown(ui.card(ui.esc(tr("about_context")) + f'<div class="af-muted" style="margin-top:.6rem">{ui.esc(tr("about_privacy") + " " + ai_privacy())}</div>',
                         tr("about_context_h")), unsafe_allow_html=True)
 
 
