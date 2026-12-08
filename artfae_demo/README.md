@@ -1,7 +1,7 @@
 > **WARNING: Do NOT extract this bundle inside the ArtFAE-Net repository; it would overwrite tracked files
 > with this snapshot. Extract it in a separate folder.**
 
-Built from commit c089a15 on 2026-12-08.
+Built from commit 4e3922a on 2026-12-08.
 
 # ArtFAE-Net demo (English / 繁體中文)
 
