@@ -195,20 +195,26 @@ def icon_lookup(ident: dict, key: str):
 
 
 def subjects_html(subs, heading: bool = True) -> str:
-    """The upload's possible subjects (CLIP zero-shot): rank, label (not verified), the Iconclass definition page with a
-    note on what it shows, and the raw CLIP similarity. heading=False inside the expander (its label is the heading)."""
+    """The upload's possible subjects (CLIP zero-shot): rank, label (not verified), the Iconclass code as plain text,
+    a "See examples" link (Wikidata paintings recording the subject, with Commons images) and the raw CLIP
+    similarity. heading=False inside the expander (its label is the heading)."""
     if not subs:
         return ""
-    note = f' <span class="af-muted af-subj-link-note">{ui.esc(tr("icon_subj_link_note"))}</span>'
-    items = "".join(
-        f'<li>{ui.esc(tr("icon_subj_item", rank=rank, label=sub[L if L in ("en", "zh") else "en"]))} · '
-        f'<a href="{ui.esc(icon.iconclass_url(sub["notation"]))}" target="_blank" rel="noopener" '
-        f'title="{ui.esc(sub["iconclass"])}">Iconclass {ui.esc(sub["notation"])}</a>{note} · '
-        f'{ui.esc(tr("icon_subj_score", score=f"{sim:.2f}"))}</li>' for rank, (sub, sim) in enumerate(subs, 1))
+
+    def item(rank, sub, sim):
+        label = sub[L if L in ("en", "zh") else "en"]
+        link = (f' · <a href="{ui.esc(icon.examples_url(sub["wikidata"], L))}" target="_blank" rel="noopener" '
+                f'title="{ui.esc(tr("icon_subj_examples_x", label=label))}">{ui.esc(tr("icon_subj_examples"))}</a>'
+                ) if sub.get("wikidata") else ""
+        return (f'<li>{ui.esc(tr("icon_subj_item", rank=rank, label=label))} · '
+                f'<span class="af-subj-code" title="{ui.esc(sub["iconclass"])}">Iconclass {ui.esc(sub["notation"])}</span>'
+                f'{link} · {ui.esc(tr("icon_subj_score", score=f"{sim:.2f}"))}</li>')
+    items = "".join(item(rank, sub, sim) for rank, (sub, sim) in enumerate(subs, 1))
     n = len(icon_subjects().rows)
     head = f'<div class="af-section">{ui.esc(tr("icon_subj_h"))}</div>' if heading else ""
     return (head + f'<ul class="af-subjects">{items}</ul>'
-            f'<p class="af-subj-rank" style="margin:.1rem 0">{ui.esc(tr("icon_subj_rank", n=n))}</p>'
+            f'<p class="af-subj-rank" style="margin:.1rem 0">'
+            f'{ui.esc(tr("icon_subj_rank", n=n, d=f"{icon.SUBJECT_WITHIN:.2f}"))}</p>'
             f'<p class="af-muted" style="margin:.1rem 0 .4rem 0">{ui.esc(tr("icon_subj_x", n=n))}</p>')
 
 

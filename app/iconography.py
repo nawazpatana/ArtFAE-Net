@@ -65,8 +65,32 @@ DUPLICATE_SIM = 0.97   # index entries this similar to the top-1 are the same im
 NEIGHBOURS = 3         # an unidentified image: Level 2 reports the sources of this many most similar WikiArt works
 SUBJECTS_JSON = core.ASSETS / "iconclass_subjects.json"
 SUBJECTS_NPZ = core.ASSETS / "iconclass_subjects.npz"
-TOP_SUBJECTS = 3       # possible subjects shown for an upload
+TOP_SUBJECTS = 3       # possible subjects shown for an upload, at most
+SUBJECT_WITHIN = 0.04  # ... and only those within this much raw CLIP similarity of the best one
 ICONCLASS_URL = "https://iconclass.org/"
+EXAMPLES_URL = "https://query.wikidata.org/embed.html#"
+# label languages for the examples grid: Traditional Chinese variants only (never Simplified), then English
+EXAMPLE_LABEL_LANGS = {"en": "en", "zh": "zh-tw,zh-hant,zh-hk,en"}
+
+
+def examples_query(qid: str, lang: str = "en") -> str:
+    """SPARQL for the subject's examples: paintings (P31 Q3305213) with a Commons image (P18) whose depicts (P180)
+    or main subject (P921) is the subject's Wikidata item, shown as an image grid."""
+    if not re.fullmatch(r"Q[1-9]\d*", qid or ""):
+        raise ValueError(f"not a Wikidata item id: {qid!r}")
+    langs = EXAMPLE_LABEL_LANGS.get(lang, "en")
+    return ("#defaultView:ImageGrid\n"
+            "SELECT DISTINCT ?painting ?paintingLabel ?image WHERE {\n"
+            f"  {{ ?painting wdt:P180 wd:{qid} }} UNION {{ ?painting wdt:P921 wd:{qid} }}\n"
+            "  ?painting wdt:P31 wd:Q3305213 ; wdt:P18 ?image .\n"
+            f'  SERVICE wikibase:label {{ bd:serviceParam wikibase:language "{langs}". }}\n'
+            "}\nLIMIT 200")
+
+
+def examples_url(qid: str, lang: str = "en") -> str:
+    """"See examples": the Wikidata Query Service image grid of examples_query (Commons images, no login).
+    Checked 2026-12-08 for all 46 curated subjects: every query returns paintings with images."""
+    return EXAMPLES_URL + quote(examples_query(qid, lang), safe="")
 
 
 def iconclass_url(notation: str) -> str:
@@ -555,10 +579,12 @@ def load_subjects(json_path=SUBJECTS_JSON, npz_path=SUBJECTS_NPZ, clip: str | No
     return Subjects(meta["subjects"], z["embeddings"].astype(np.float32), float(z["logit_scale"]))
 
 
-def possible_subjects(subjects: Subjects | None, embedding, k: int = TOP_SUBJECTS) -> list:
-    """[(subject row, similarity)] for the k best-matching subjects, best first. similarity: the raw CLIP cosine
-    similarity between the image and the subject's (prompt-ensembled) description. It only orders the list: for
-    artworks the best subject usually scores 0.18-0.28 (3,000 index works, 2026-12-08); it is not a probability."""
+def possible_subjects(subjects: Subjects | None, embedding, k: int = TOP_SUBJECTS,
+                      within: float = SUBJECT_WITHIN) -> list:
+    """[(subject row, similarity)] for at most k best-matching subjects, best first, leaving out any more than
+    `within` below the best (a portrait then no longer lists John the Baptist or the nude). similarity: the raw CLIP
+    cosine similarity between the image and the subject's (prompt-ensembled) description. It only orders the list:
+    for artworks the best subject usually scores 0.18-0.28 (3,000 index works, 2026-12-08); it is not a probability."""
     if subjects is None or embedding is None:
         return []
     q = np.asarray(embedding, np.float32).reshape(-1)
@@ -566,7 +592,9 @@ def possible_subjects(subjects: Subjects | None, embedding, k: int = TOP_SUBJECT
         return []
     q = q / (np.linalg.norm(q) or 1.0)
     sims = subjects.embeddings @ q
-    return [(subjects.rows[int(i)], float(sims[i])) for i in np.argsort(-sims)[:k]]
+    order = np.argsort(-sims)[:k]
+    top = float(sims[order[0]])
+    return [(subjects.rows[int(i)], float(sims[i])) for i in order if float(sims[i]) >= top - within - 1e-9]
 
 
 # Iconclass notation prefix -> subject group (Level 3 guided questions), longest prefix first
