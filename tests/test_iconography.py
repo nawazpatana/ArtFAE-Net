@@ -921,6 +921,8 @@ def test_template_level2_lists_source_facts_with_citations(gemini):
 
 
 def test_no_anthropic_left():
+    if not (ROOT / "streamlit_cloud").is_dir():
+        pytest.skip("repository-only files (an extracted bundle)")
     assert "anthropic" not in (APP / "iconography.py").read_text(encoding="utf-8").lower()
     assert "anthropic" not in (APP / "requirements.txt").read_text(encoding="utf-8").lower()
     assert "anthropic" not in (ROOT / "streamlit_cloud/requirements.txt").read_text(encoding="utf-8").lower()
@@ -1292,6 +1294,8 @@ def test_default_privacy_wording_says_uploads_never_leave_the_server(gallery_app
 
 
 def test_study_app_does_not_use_the_ai_analysis():
+    if not (ROOT / "study" / "study_app.py").exists():
+        pytest.skip("repository-only files (an extracted bundle)")
     tree = ast.parse((ROOT / "study" / "study_app.py").read_text(encoding="utf-8"))
     mods = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names} | \
         {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
