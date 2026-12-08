@@ -1,7 +1,7 @@
 > **WARNING: Do NOT extract this bundle inside the ArtFAE-Net repository; it would overwrite tracked files
 > with this snapshot. Extract it in a separate folder.**
 
-Built from commit 038705b on 2026-11-21.
+Built from commit 0326e55 on 2026-12-08.
 
 # ArtFAE-Net demo (English / 繁體中文)
 
@@ -128,9 +128,13 @@ JPEG decoding uses (both sides stay at least 512 px), never written to disk, and
     aesthetic properties (colour harmony, visual balance, visual complexity, contrast; not a quality score) with
     percentiles against the 43,012 training paintings, and the other measurements under "View detailed
     measurements";
-  - an iconological reading after Panofsky (1939): an automatic pre-iconographic description; the title, artist,
-    date, style and genre of gallery examples (WikiArt metadata; the model does not recognise themes or symbols);
-    and a private box for the viewer's own interpretation, which is never saved, logged or downloaded.
+  - an iconological reading after Panofsky (1939): an automatic pre-iconographic description (Level 1); the
+    title, artist, date, style and genre of gallery examples (WikiArt metadata), or for an upload the identified
+    ArtEmis artwork and its similarity, or "Artwork not recognised", and for an upload three possible Iconclass
+    subjects (not verified) from CLIP (Level 2); an optional source lookup, off by default, after which Level 2
+    states what the sources record in cited sentences (no AI model; see "Iconography: Levels 2 and 3" below);
+    questions suited to the subject to guide the viewer's own interpretation (Level 3); and a private box for that
+    interpretation, which is never saved, logged or downloaded.
 
   The examples come from the ArtEmis *validation* split and were chosen by annotator agreement only,
   never by model accuracy. No test images are included.
@@ -163,9 +167,28 @@ Switch models and languages in the sidebar. Switch between light and dark mode i
 | `app/assets/precomputed/gallery.json`, `app/assets/text_embeddings.npz` | precomputed example results; CLIP text embeddings of the 27 descriptions |
 | `app/assets/results.json` | fresh-holdout and earlier test results shown on the About page |
 | `artfae_balance/`, `src/artfae/` | the unchanged research modules the pipeline imports |
-| `tests/test_inference.py` | smoke and UI tests. The consistency check needs the research data, so it skips here. |
+| `tests/` | the demo's tests (`test_inference.py`, `test_wording.py`, `test_feedback2.py`, `test_iconography.py`). The consistency check needs the research data, so it skips here. |
 
-Run the tests with `pip install pytest`, then `pytest tests/test_inference.py`.
+Run the tests with `pip install pytest`, then `pytest tests` (in the bundle, `tests/` holds only the demo's tests).
+
+**In the repository** the `tests/` folder holds two suites, for two environments. Run both from the repository
+root:
+
+```bash
+# the demo app (pytest; artfae_demo/.venv is built from app/requirements.txt and has no scikit-learn)
+artfae_demo/.venv/bin/python -m pytest -c pytest-demo.ini
+# the research code (unittest; needs scikit-learn and the training code, in the research environment)
+/workspace/.venv/bin/python -m unittest discover -s tests
+```
+
+`pytest-demo.ini` lists the ten app test modules (`testpaths`), so pytest never collects the research tests, which
+would fail there for lack of scikit-learn. In the research environment the ten pytest modules show as import
+errors (it has no pytest); that is expected. `tests/test_cloud_assets.py` guards the deployment: Streamlit Cloud
+deploys this repository (main file `streamlit_cloud/streamlit_app.py`, which runs `app/`; `artfae_demo/` is not
+used there), so every file under `app/assets/` must be tracked by git, except the local-only artwork index, and so
+must every file under `app/` that the app opens in gallery mode; `secrets.toml` must never be tracked. `tests/test_cloud_live.py` (HEIC uploads, peak memory) and
+`tests/test_cards_browser.py` (Playwright; skipped without it) are also run in the Streamlit Cloud test environment,
+which has pillow-heif and Playwright.
 
 Using it from Python:
 
@@ -176,6 +199,189 @@ engine = inf.load_engine()
 r = inf.predict_path(engine, "my_painting.jpg")
 print(r["top"], dict(zip(inf.EMOTIONS, r["probs"].round(3))))
 ```
+
+## Iconography: Levels 2 and 3
+
+**Artwork identification.** An upload's CLIP ViT-L/14@336 image embedding (the one the emotion model already
+computes) is compared by cosine similarity with an index of the 49,011 ArtEmis artworks in
+`data/artemis_balanced` (train, val, test). The closest artwork is shown with its similarity if that is at or
+above the threshold **and** at least `ICON_MATCH_MARGIN` (default 0.02) ahead of the nearest *different* artwork;
+otherwise the app says "Artwork not recognised". Index entries within 0.97 of the top match are the same image filed
+twice in WikiArt and are skipped when finding that nearest different artwork. The page also shows the nearest
+different artwork and its score. On the 12 gallery examples altered six ways the margin costs one recognition (51
+instead of 52 of 72), and no exact copy of 3,000 random index entries fails it. Gallery examples are known by their artwork
+ID and need no index. Uploads that are not recognised get a tip to try a straight-on, uncropped image of the whole
+artwork (altered copies score lower; see the table below).
+
+**Limitation on Streamlit Cloud.** The index is loaded in `full` mode only (the local demo). In `gallery` and
+`cloud_live`, the two Streamlit Cloud modes, the source lookup works for the 12 gallery examples only, and every
+other upload shows "Artwork not recognised" with a note that identification is not installed (possible subjects
+and guided questions still work there: they need no index). Two reasons: the index is
+gitignored, so it is never deployed; and `cloud_live` has no room for it under its 2 GB memory budget (the peak-RSS
+test in `tests/test_cloud_live.py` measures 1960-1995 MB without it, and the index adds about 50 MB even as
+float16 with compact metadata). Identifying uploads on Cloud would need a smaller index (for example int8 or fewer
+dimensions, re-calibrated) or a larger instance.
+
+The index is **not in git** (`app/assets/wikiart_index.npz`, about 72 MB; listed in `.gitignore`, left out of the
+bundle). Build it once, from the repository root:
+
+```bash
+/workspace/.venv/bin/python scripts/build_wikiart_index.py              # reuses features_l14/, about 10 s
+/workspace/.venv/bin/python scripts/build_wikiart_index.py --calibrate  # also prints the similarity table
+```
+
+The script reuses `features_l14/{train,val,test}/global.npy` and encodes images with CLIP only for a split that
+has no features (that needs torch, the cached checkpoint and the manifest's `image_path` files). Without the
+index, or with one from another CLIP, every upload is "not recognised"; the app does not fail.
+
+**Threshold.** `ICON_MATCH_THRESHOLD` (environment, else `.streamlit/secrets.toml`, else the default in
+`app/iconography.py`). Calibration on 2026-12-05 (nearest *different* artwork in the index, n = 49,011; and
+altered copies of the 12 gallery examples matched against their own entry):
+
+| similarity to the nearest different artwork | p50 0.867 | p90 0.922 | p95 0.935 | p99 0.957 | p99.9 0.981 |
+|---|---|---|---|---|---|
+
+Fraction of index artworks whose nearest *different* artwork scores at or above the threshold (a stand-in for an
+unindexed image being wrongly "recognised"), and how many of the 12 altered gallery copies are still recognised
+(own entry at or above the threshold and ranked first):
+
+| threshold | different artwork ≥ T | re-save | JPEG q60 | bright./contrast | crop 85 % | crop 70 % | rotate 5° | resize 25 % | grayscale | photo-like* |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 0.90 | 23.0 % | 12 | 12 | 12 | 10 | 9 | 11 | 10 | 11 | 10 |
+| 0.92 | 10.9 % | 12 | 12 | 11 | 10 | 7 | 11 | 8 | 8 | 10 |
+| 0.93 | 6.6 % | 12 | 12 | 11 | 10 | 7 | 10 | 5 | 6 | 8 |
+| 0.94 | 3.7 % | 12 | 12 | 11 | 10 | 4 | 7 | 5 | 2 | 6 |
+| 0.95 | 1.9 % | 12 | 12 | 11 | 10 | 2 | 5 | 2 | 1 | 2 |
+| 0.97 | 0.4 % | 12 | 10 | 10 | 4 | 0 | 1 | 1 | 1 | 0 |
+
+\* crop to 80 %, rotate 3°, warmer colour, JPEG q50: a rough stand-in for a phone photo of a reproduction.
+
+Most of the 13 index pairs at or above 0.99 are one work filed twice in WikiArt (for example
+`raphael_the-deposition-1507` and `raphael_the-deposition-1507-1`); a match can therefore name a duplicate entry.
+
+**Possible subjects (uploads; local).** CLIP compares the upload's image embedding with the text embeddings of a
+curated list of 46 Iconclass subjects (`app/assets/iconclass_subjects.json`: notation, English and Traditional
+Chinese label, subject group, the phrase CLIP is shown, and Iconclass's own definition; built and checked against
+iconclass.org by `app/build_iconclass_subjects.py`, which also writes `iconclass_subjects.npz`, about 150 KB, in
+git). The three closest are listed by rank as "Possible subject (not verified)", each with its raw CLIP similarity
+(cosine between the image and the subject's description, two decimals, for example 0.24) and its Iconclass
+definition page, noted as such: sample images on Iconclass are shown only to logged-in users (free account). A line
+below says the number only ranks the 46 listed subjects and is not a probability or a confidence; for artworks the
+best subject usually scores 0.18-0.28 (5th-95th percentile over 3,000 index works; median 0.23, median lead over the
+second 0.02). A subject outside the list cannot be suggested. For an identified artwork the list is secondary and
+sits in a collapsed "Possible subjects (not verified)" expander under the Level 2 card (after the work's sources);
+for an unidentified upload it is in the card. Iconclass links use the address the site itself redirects to,
+`https://iconclass.org/en/` plus the notation fully percent-encoded (`11H(JOHN THE BAPTIST)` ->
+`/en/11H%28JOHN%20THE%20BAPTIST%29`); on 2026-12-08 all 46 were checked by replaying the page's own requests
+(each loads its own definition; a made-up notation does not). The text embeddings are precomputed (three prompt templates averaged), so this needs no text encoder at
+run time and works in every mode with live inference, `cloud_live` included. Check on 2026-12-08, on up to 60 index
+artworks per subject whose WikiArt title names one of 28 subjects (1,202 works): the right subject was first for
+63 % and among the top 3 for 83 %; weakest for "landscape" (top 3: 62 %) and "dance" (65 %), strongest for the
+Annunciation, the Crucifixion, seascapes and portraits (93-100 %).
+
+**Sources and Level 2 (on by default, no tickbox).** For gallery examples and uploads alike, Level 2 looks up its
+sources as soon as the result is shown. **The image itself is never sent anywhere**: only artwork titles, artist
+names and identifiers go into the queries, and a note under Level 2 says so. `ICON_SOURCES = "off"` (environment,
+else `.streamlit/secrets.toml`) turns the lookup off for an offline installation; the test suite does that in
+`tests/conftest.py` and the lookup's own tests turn it back on with faked answers. The lookup covers the sources of
+the identified artwork, or, when the image is not identified (and the index is
+installed), of its 3 most similar WikiArt works by CLIP image similarity (duplicate entries skipped), which the page
+labels as similar works whose records only suggest what the image might show. The sources: WikiArt metadata
+(from the index), Wikidata (P180 depicts, P921
+main subject, P1257 Iconclass, P88 commissioned by, P276 location, P195 collection, P571 inception; linked by WikiArt
+ID P6002, else by the artist's work with the same English title and year), Iconclass's definition of each
+recorded notation (iconclass.org, at most 5), the English Wikipedia summaries of the
+artwork and the artist, and the Met, Art Institute of Chicago or Cleveland Museum of Art open-access record when
+Wikidata links one. A title shared by several of the artist's works is resolved by the inception year nearest to
+the WikiArt year (within 5 years, and only if one work is nearest). Only when no English label equals the title,
+a work whose label has the same content words in another order (at least two; "the", "of", "'s" and the like
+ignored) and exactly the WikiArt year is accepted, if it is the only one: this links the Cranach example
+("Arrest of Christ", 1538) to Wikidata's "Christ's Arrest", 1538 (Q27981564, Kunsthistorisches Museum, GG 860;
+its Wikidata image matches the gallery image at CLIP similarity 0.951) and changes none of the other 11 examples.
+Wikidata queries get 20 s and one retry (the
+first query often takes 5-10 s); other sources 8 s. Complete lookups are cached in memory per artwork (at most 256);
+a lookup with a failed source is not cached (the page says which sources were unavailable).
+
+Level 2 is then written by templates (`iconography.compose_level2`, sentences in `i18n.py`, English and Traditional
+Chinese): one sentence per fact ("Wikidata records that the work depicts …", "Iconclass defines 73B57 as …",
+"The English Wikipedia article on the work begins: …"), each ending with a numbered link to its source, under a
+heading per work. In Traditional Chinese, Wikidata values use their zh-tw, zh-hant or zh-hk label, and stay in
+English where Wikidata has none (often the case); Iconclass definitions and Wikipedia openings are quoted in
+English, with the Chinese name from the curated list where the notation is in it. No AI model is involved.
+
+**Level 3: guided questions.** Above the viewer's own box, three questions suited to the subject (biblical, saints,
+mythology, landscape, everyday life, history, portrait, still life, or general), chosen from the Iconclass
+notation Wikidata records for the identified work, else the gallery example's WikiArt genre, else the upload's
+most likely possible subject (said so on the page), else general questions.
+
+**LLM draft (disabled).** The earlier AI draft of Levels 2 and 3 is kept in the code but off unless
+`ICON_LLM_ENABLED` is `true` (environment, else `.streamlit/secrets.toml`); a Gemini key alone does not turn it on.
+When it is enabled, the box sends the image, Level 1 and the sources to the provider set by `ICON_LLM_PROVIDER`,
+the About page and privacy notices say so, and the rest of this section applies:
+
+| provider | when | what is sent | Level 2 | Level 3 |
+|---|---|---|---|---|
+| `gemini` (default) | `GEMINI_API_KEY` is set | image, Level 1, sources → Google's Gemini API (`ICON_GEMINI_MODEL`, default `gemini-3.6-flash`) | AI analysis with `[n]` citations | AI draft with `[n]` citations |
+| `ollama` | `ICON_LLM_PROVIDER = "ollama"` | the same → the Ollama server at `ICON_OLLAMA_URL` (default `http://localhost:11434`, model `ICON_OLLAMA_MODEL`, default `qwen2.5vl`) | AI analysis with `[n]` citations | AI draft with `[n]` citations |
+| template | no Gemini key, `ICON_LLM_PROVIDER = "none"`, or the model call failed | nothing (only the source lookups) | the facts the sources give (depicts, main subject, Iconclass, commissioned by, date, location, collection, Wikipedia summary, museum subject terms), each with its source | guided questions only |
+
+The image is re-encoded as JPEG (at most 1568 px, without EXIF). Neither Gemini nor Ollama has a citations API, so
+the sources go into the prompt as numbered documents and the model must end every factual sentence with `[n]`, and
+every sentence about what is only visible in the image with `[image]` (shown as "AI description of the image (not
+verified)", not a link); it must never cite a document for something only visible. `[image]` sentences are
+pre-iconographic: they may describe people, objects, poses, setting and light ("a woman holds an infant on her
+lap") but must not name figures, saints, stories, subjects or symbols ("the Virgin Mary", "the Magi"); such an
+identification needs a document citation. The app turns valid numbers into links, drops numbers
+that name no document, and shows sentences with neither in grey. A citation covers only the sentence it ends.
+Two post-checks (heuristic, `iconography.check_segments`) follow: a sentence citing the Level 1 description for
+more than it contains (palette, brightness, contrast, warm/cool shares, the one-line description, the emotion
+estimates) loses that citation and is marked as AI description; a colour name counts only if Level 1 names that
+colour (Level 1 gives an approximate name next to each palette hex code, `visual.colour_name`); an `[image]`
+sentence without a citation that names a figure or subject (a capitalised depicts / main subject / Iconclass /
+museum subject term from the sources, a known iconographic name such as Virgin, Christ, Saint, Magi, angel, halo,
+or any other proper name) loses the marker and is shown grey; and a sentence that turns the emotion estimates
+into what viewers feel or experience gets a note that they are the model's estimate of how ArtEmis annotators would
+respond (the prompt asks for that wording). The checks cover the Level 1 description only: a sentence that cites
+WikiArt, Wikidata, Wikipedia or a museum record for something those do not say is not detected, so the drafts are
+labelled as drafts. Gemini runs with `thinking_level` LOW (lower latency); while the page waits it shows which step
+is running. A Gemini "high demand" error (HTTP 500/503) is retried once after 3 s; if it persists, the page says
+the model is busy and shows the facts template. Gemini errors are logged to stderr with their HTTP status and the
+service's message only (never the key or the prompt). An unrecognised image gets only
+attribute-based hypotheses labelled "unconfirmed", and no Level 3 draft. The answer is kept for the session only
+and is not part of the JSON download. Model answers are also cached in memory (this process only, never on disk,
+at most 256) under the image's SHA-256, provider, model, `PROMPT_VERSION` and a hash of the prompt (language,
+sources, Level 1), so the same request is not sent to Gemini or Ollama twice; errors and cut-off answers are not
+cached, nor is an answer built while a source was unavailable. Bump `PROMPT_VERSION` in `app/iconography.py`
+after changing the prompt (the cache holds the model's raw text; the post-checks run on it afterwards). The privacy notices (upload box, About page, the box itself) name the provider
+actually configured.
+
+**Gemini free tier.** Under the Gemini API Additional Terms of Service (unpaid services), Google uses submitted
+content and responses to improve its products, human reviewers may read them, and Google asks users not to submit
+sensitive, confidential or personal information; paid (billed Cloud project) use is not used for product
+improvement. The opt-in text (shown only with `ICON_LLM_ENABLED`) says so. For images that must not leave the computer, use Ollama.
+
+**WikiArt links.** The index stores no WikiArt URL; the ArtEmis ID is WikiArt's artist slug and image file name,
+which is the artwork's page address for 20 of 20 random index entries. File names ending in `(n)` (1,693 entries,
+second images with the same name) have no derivable page address (`-n` opened for 3 of 10), so they link to the
+artist's WikiArt page, labelled as such. When Wikidata links the artwork, its WikiArt ID (P6002) gives the real page.
+
+**Errors.** A failed model request shows its reason and its HTTP status (or the exception class), for example
+"(details: HTTP 429 RESOURCE_EXHAUSTED)"; an invalid or revoked key (HTTP 400 "API key not valid") is reported as a
+rejected key.
+
+Configure in `.streamlit/secrets.toml` (gitignored and never bundled):
+
+```toml
+# ICON_SOURCES = "off"             # on by default: Level 2 looks up published sources (never the image)
+# ICON_LLM_ENABLED = true          # off by default: Level 2 from templates, nothing sent to a model
+# GEMINI_API_KEY = "..."           # Google AI Studio key (used only with ICON_LLM_ENABLED)
+# ICON_LLM_PROVIDER = "ollama"     # or "none" for the template only
+# ICON_OLLAMA_MODEL = "qwen2.5vl"  # after `ollama pull qwen2.5vl`
+# ICON_MATCH_THRESHOLD = 0.95
+# ICON_MATCH_MARGIN = 0.02
+```
+
+The human-evaluation study (`study/study_app.py`) is a separate app and never shows the AI analysis.
 
 ## Notes
 

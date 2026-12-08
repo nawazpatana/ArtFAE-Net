@@ -162,6 +162,7 @@ def predict(engine: Engine, img: Image.Image, mode: str = "r1", prior_correction
             "presence": np.mean(presence, 0) if presence else None,
             "maps": np.mean(maps, 0).reshape(9, POOL_GRID, POOL_GRID),
             "attrs": f["attrs"], "description": f["description"], "top": EMOTIONS[int(p.argmax())],
+            "embedding": f["g"][0].cpu().numpy(),  # L2-normalised CLIP embedding: artwork identification (iconography)
             "mode": mode, "prior_correction": bool(prior_correction),
             "seconds": time.perf_counter() - t0, "device": engine.device.type}
 

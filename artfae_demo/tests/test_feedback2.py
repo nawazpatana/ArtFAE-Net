@@ -149,7 +149,7 @@ def test_json_record_without_palette_is_unchanged_otherwise():
     a = core.result_record(r, app_mode="gallery", artwork_id="x/y", timestamp="t")
     b = core.result_record(r, app_mode="gallery", artwork_id="x/y", timestamp="t", palette=r["palette"])
     assert "palette" not in a and {k: v for k, v in b.items() if k != "palette"} == a
-    assert core.APP_VERSION == "1.3.0"
+    assert core.APP_VERSION == "1.4.0"
 
 
 # ================================================================ Q2 descriptive aesthetic properties
@@ -363,7 +363,7 @@ def test_iconology_levels_for_a_gallery_example(app, lang):
     for k in ("icon_h", "icon_l1_h", "icon_l1_x", "icon_l2_h", "icon_l2_x", "icon_l3_h", "icon_l3_x", "icon_l3_private",
               "icon_l2_note"):
         assert escape(i18n.t(lang, k)) in html, k
-    assert escape(i18n.t(lang, "icon_l2_upload")) not in html
+    assert escape(i18n.t(lang, "icon_not_recognised")) not in html  # an example is known by its artwork ID
     r = gallery.result(data(EX), "r1")
     assert ui.palette_strip([(c["hex"], c["share"]) for c in r["palette"]]) in html  # level 1: the palette
     assert escape(i18n.description(lang, r["description"])) in html                  # level 1: visual attributes
@@ -452,10 +452,23 @@ def _live_ready():
 
 @pytest.mark.skipif(not _live_ready(), reason="needs torch and the cached CLIP checkpoint (live inference)")
 @pytest.mark.parametrize("lang", LANGS)
-def test_upload_gets_a_live_palette_and_no_iconography(monkeypatch, lang):
+def test_upload_gets_a_live_palette_and_an_identification(monkeypatch, lang):
+    """A live upload: the palette is computed, the artwork is identified against the index (or "not recognised"
+    without one), and Level 2 (lookup on by default, no tickbox) shows the possible subjects; with no index there are
+    no works to look up, so nothing is sent anywhere (this is the Streamlit Cloud case)."""
     from streamlit.testing.v1 import AppTest
     import streamlit as st
     monkeypatch.setenv("APP_MODE", "cloud_live"); monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    import requests
+    sent, real = [], requests.Session.request
+
+    def guard(self, method, url, *a, **k):  # the model loader may contact huggingface.co; nothing else may go out
+        if "huggingface.co" in str(url) or "hf.co" in str(url):
+            return real(self, method, url, *a, **k)
+        sent.append(url)
+        raise AssertionError(f"real network request: {url}")
+    monkeypatch.setattr(requests.Session, "request", guard)
+    monkeypatch.delenv("ICON_SOURCES")  # the app's default: on
     st.cache_data.clear()
     at = AppTest.from_file(str(APP / "streamlit_app.py"), default_timeout=600); at.run()
     if lang != "en":
@@ -468,5 +481,10 @@ def test_upload_gets_a_live_palette_and_no_iconography(monkeypatch, lang):
     want = visual.palette(core.load_upload(up))
     assert [c.value for c in at.code][:6] == [p["hex"] for p in want]
     html = html_of(at)
-    assert escape(i18n.t(lang, "icon_l2_upload")) in html and escape(i18n.t(lang, "icon_l2_note")) not in html
+    assert escape(i18n.t(lang, "icon_l2_note")) not in html  # the gallery examples' metadata note
+    # cloud_live never loads the artwork index (full mode only; tests/test_iconography.py covers a full-mode match)
+    assert escape(i18n.t(lang, "icon_not_recognised")) in html and escape(i18n.t(lang, "icon_no_index")) in html
+    box = [c for c in at.checkbox if c.key and c.key.startswith("icon_ai_")]
+    assert box == [] and sent == []
+    assert escape(i18n.t(lang, "icon_l2_no_works")) in html and escape(i18n.t(lang, "icon_subj_h")) in html
     assert escape(i18n.t(lang, "aes_not_score")) in html

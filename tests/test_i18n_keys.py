@@ -17,12 +17,21 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 MODES = ["r1", "r3"]
+QUESTION_GROUPS = ["bible", "saint", "myth", "landscape", "daily", "history", "portrait", "still_life", "general"]
 TEMPLATES = {  # dynamic key template (the variable part as {}) -> every value it takes in the app
     "page_{}": ["analyse", "compare", "about"],
     "model_{}": MODES, "model_{}_plain": MODES, "model_{}_help": MODES, "row_h_{}": MODES,
     "pct_{}": ["luminance", "saturation", "warm", "cool"],
     "row_{}": ["baseline", "b32", "l14_r1", "primary"],
     "aes_g_{}": ["harmony", "balance", "complexity", "contrast"], "aes_x_{}": ["harmony", "balance", "complexity", "contrast"],
+    "icon_f_{}": ["depicts", "main_subject", "iconclass", "commissioned_by", "inception", "location", "collection",
+                  "summary", "museum_subjects"],  # iconography.FACT_SLUGS (template Level 2 labels)
+    # iconography._sentences: the Level 2 sentence of each source fact (iconclass_text and museum_subjects have
+    # their own keys)
+    "icon_s_{}": ["depicts", "main_subject", "iconclass", "commissioned_by", "inception", "location", "collection",
+                  "summary", "artist_summary"],
+    "icon_qg_{}": QUESTION_GROUPS,  # Level 3 guided questions: the group's name and its three questions
+    "icon_q_{}": [f"{g}_{i}" for g in QUESTION_GROUPS for i in (1, 2, 3)],
 }
 APP_DIRS = [d for d in (ROOT / "app", ROOT / "artfae_demo" / "app") if (d / "i18n.py").exists()]
 

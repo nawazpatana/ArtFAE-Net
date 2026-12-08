@@ -1,0 +1,1140 @@
+"""Levels 2 and 3 of the iconological reading (after Panofsky): identify the artwork, suggest possible subjects, gather
+sources and write Level 2 from them (templates; an LLM draft only behind the ICON_LLM_ENABLED flag, off by default).
+
+No Streamlit, no torch: the app calls these functions and owns caching, session state and the opt-in.
+
+1. Identify   load_index() reads app/assets/wikiart_index.npz (scripts/build_wikiart_index.py; gitignored, built
+              locally). match() compares an image's L2-normalised CLIP ViT-L/14@336 embedding (inference.encode "g")
+              with the index by cosine similarity; below the threshold the artwork is "not recognised". A missing or
+              mismatched index means every upload is not recognised. Gallery examples are known by their artwork ID
+              and need no index (gallery mode on Streamlit Cloud has none).
+2. Sources    gather_sources(): WikiArt metadata (from the index, no network), Wikidata (depicts P180, main subject
+              P921, Iconclass P1257, commissioned by P88, location P276, collection P195, inception P571), the English
+              Wikipedia summaries of the artwork and the artist, and the Met / Art Institute of Chicago / Cleveland
+              Museum of Art open-access APIs when Wikidata links the work to one of them. Every request has a timeout
+              and every failure is caught: a source that cannot be reached is reported, never raised.
+   Subjects   possible_subjects(): CLIP zero-shot scores of the image embedding against a curated list of Iconclass
+              subjects (app/assets/iconclass_subjects.json / .npz, app/build_iconclass_subjects.py): local, no network.
+3. Level 2    compose_level2(): cited sentences in English or Traditional Chinese (i18n.py) from the sources of the
+              identified artwork, or of the CLIP top-k most similar WikiArt works when the image is not identified.
+              No model, no network beyond the source lookups; the image never leaves the server.
+4. LLM draft  Disabled unless ICON_LLM_ENABLED is true (environment or Streamlit secrets). The code is kept:
+              analyse(): one request to the configured provider (provider()):
+                gemini   Google Gemini API (google-genai SDK), key GEMINI_API_KEY; the default
+                ollama   a local Ollama vision model over its HTTP API (ICON_OLLAMA_URL, ICON_OLLAMA_MODEL)
+                template no model (no key, ICON_LLM_PROVIDER=none, or the model failed): Level 2 is assembled from
+                         the Wikidata / Iconclass / Wikipedia / museum facts, with no Level 3 draft
+              The sources go into the prompt as numbered documents and the model must end each factual sentence
+              with [n] citations, or [image] for what is only visible; parse_cited() turns them into links and marks
+              passages without either. check_segments() then re-marks a sentence that cites the Level 1 description
+              for more than it contains as [image], shows an [image] sentence that names a figure or subject as
+              uncited, and flags emotion estimates worded as viewers' feelings.
+
+Network calls happen only inside gather_sources() (artwork titles and artists, never the image) and analyse() (LLM
+flag only), and the app calls them only after the user ticks the opt-in box.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import io
+import json
+import logging
+import os
+import re
+import threading
+import time
+from collections import OrderedDict
+from dataclasses import dataclass, field
+from pathlib import Path
+from urllib.parse import quote
+
+import numpy as np
+
+import core
+import i18n
+
+LOG = logging.getLogger("artfae.iconography")  # model errors: status and the service's message, never keys or prompts
+_LAST_ERROR = threading.local()  # per session thread: the last model error's status (e.g. "HTTP 404 NOT_FOUND")
+INDEX_FILE = core.ASSETS / "wikiart_index.npz"
+# Provisional. Calibrated on the index (scripts/build_wikiart_index.py --calibrate) and on perturbed copies of the 12
+# gallery examples; see app/README.md, "Artwork identification".
+DEFAULT_THRESHOLD = 0.95
+DEFAULT_MARGIN = 0.02  # top-1 must also beat the nearest different artwork by this much (ICON_MATCH_MARGIN)
+DUPLICATE_SIM = 0.97   # index entries this similar to the top-1 are the same image filed twice: not "different"
+NEIGHBOURS = 3         # an unidentified image: Level 2 reports the sources of this many most similar WikiArt works
+SUBJECTS_JSON = core.ASSETS / "iconclass_subjects.json"
+SUBJECTS_NPZ = core.ASSETS / "iconclass_subjects.npz"
+TOP_SUBJECTS = 3       # possible subjects shown for an upload
+ICONCLASS_URL = "https://iconclass.org/"
+
+
+def iconclass_url(notation: str) -> str:
+    """The notation's definition page, in the form iconclass.org itself redirects to: /en/ plus the notation fully
+    percent-encoded, brackets and spaces included (11H(JOHN THE BAPTIST) -> /en/11H%28JOHN%20THE%20BAPTIST%29).
+    Checked 2026-12-08 for all 46 curated notations: each page loads its own definition; sample images on it are shown
+    to logged-in Iconclass users only."""
+    return f"{ICONCLASS_URL}en/{quote(notation, safe='')}"
+MAX_ICONCLASS = 5      # Iconclass notations looked up per artwork
+PROVIDERS = ("gemini", "ollama", "template")
+GEMINI_MODEL = "gemini-3.6-flash"  # stable Flash, multimodal (ai.google.dev models page, 2026-12-05)
+OLLAMA_MODEL = "qwen2.5vl"
+OLLAMA_URL = "http://localhost:11434"
+MAX_OUTPUT_TOKENS = 8192   # Gemini counts thinking tokens against this
+PROMPT_VERSION = "2026-12-08.1"  # bump when SYSTEM, the task texts or parsing change: old cached answers are not reused
+ANSWER_CACHE_MAX = 256           # model answers kept in memory (this process only; never written to disk)
+SOURCE_CACHE_MAX = 256           # complete source lookups kept in memory, per artwork (same rules as the answers)
+THINKING_LEVEL = "LOW"           # Gemini thinking: lower latency (MINIMAL / LOW / MEDIUM / HIGH)
+BUSY_RETRY_WAIT = 3.0            # Gemini 500/503 ("high demand"): one retry after this many seconds
+LLM_TIMEOUT = 180          # seconds for one model request
+TIMEOUT = 8  # seconds per HTTP request (Wikipedia, museums)
+WIKIDATA_TIMEOUT = 20      # the SPARQL endpoint often needs 5-10 s for the first query
+WIKIDATA_RETRY_WAIT = 1.0  # seconds before the one retry of a failed Wikidata query
+YEAR_TOLERANCE = 5         # a title shared by several of the artist's works: the work whose inception year is nearest
+#                            to the slug's year, if within this many years and unique
+USER_AGENT = "ArtFAE-Net-demo/1.4 (research prototype; iconological reading)"
+WIKIDATA_SPARQL = "https://query.wikidata.org/sparql"
+WIKIPEDIA_SUMMARY = "https://en.wikipedia.org/api/rest_v1/page/summary/"
+MUSEUMS = {  # Wikidata collection QID -> (name, how the object is found)
+    "Q160236": "The Metropolitan Museum of Art",
+    "Q239303": "Art Institute of Chicago",
+    "Q657415": "Cleveland Museum of Art",
+}
+L2, L3 = "@@LEVEL2@@", "@@LEVEL3@@"  # section markers the model writes; never shown
+
+
+# ---------------------------------------------------------------- 1. identify
+META_FIELDS = ("artwork_id", "artist", "title", "year", "style")
+
+
+@dataclass
+class Index:
+    """Kept small, as cloud_live runs in about 2 GB: float16 embeddings (about 75 MB for 49,011 artworks) and the
+    metadata as one UTF-8 blob of JSON lines, decoded one row at a time (fixed-width string arrays would add ~80 MB)."""
+    embeddings: np.ndarray  # (N, 768) float16, L2-normalised; scored in float32 chunks
+    meta: bytes             # one JSON array per artwork, in META_FIELDS order
+    offsets: np.ndarray     # (N + 1,) int64: row i is meta[offsets[i]:offsets[i + 1]]
+    clip: str
+
+    def __len__(self):
+        return len(self.embeddings)
+
+    def row(self, i: int, score: float | None = None) -> dict:
+        vals = json.loads(self.meta[self.offsets[i]:self.offsets[i + 1]])
+        return {**dict(zip(META_FIELDS, vals)), "score": score}
+
+    def artwork_ids(self) -> list:
+        return [self.row(i)["artwork_id"] for i in range(len(self))]
+
+
+def save_index(path, embeddings, rows, clip: str, built: str = "") -> None:
+    """Write an index file. rows: one dict per embedding row with the META_FIELDS keys (str values)."""
+    lines = [json.dumps([str(r[k]) for k in META_FIELDS], ensure_ascii=False).encode("utf-8") for r in rows]
+    if len(lines) != len(embeddings):
+        raise ValueError(f"{len(embeddings)} embeddings but {len(lines)} metadata rows")
+    offsets = np.concatenate([[0], np.cumsum([len(b) for b in lines])]).astype(np.int64)
+    np.savez_compressed(path, embeddings=np.asarray(embeddings, np.float16),
+                        meta=np.frombuffer(b"".join(lines), np.uint8), offsets=offsets,
+                        clip=np.array(clip), built=np.array(built))
+
+
+def load_index(path=INDEX_FILE, clip: str | None = None) -> Index | None:
+    """The artwork index, or None when it is missing, unreadable or from another CLIP (clip: model@revision)."""
+    try:
+        with np.load(Path(path), allow_pickle=False) as z:
+            idx = Index(np.asarray(z["embeddings"], np.float16), z["meta"].tobytes(),
+                        np.asarray(z["offsets"], np.int64), str(z["clip"]))
+    except Exception:  # noqa: BLE001  (missing file, truncated download, old format: all mean "no index")
+        return None
+    if clip is not None and idx.clip != clip:
+        return None
+    if idx.embeddings.ndim != 2 or len(idx.offsets) != len(idx.embeddings) + 1:
+        return None
+    return idx
+
+
+def threshold(secrets=None) -> float:
+    """ICON_MATCH_THRESHOLD from the environment, else Streamlit secrets, else DEFAULT_THRESHOLD; must be in (0, 1]."""
+    raw = os.environ.get("ICON_MATCH_THRESHOLD")
+    if raw is None and secrets is not None:
+        try:
+            raw = secrets.get("ICON_MATCH_THRESHOLD")
+        except Exception:  # noqa: BLE001  (no secrets.toml)
+            raw = None
+    try:
+        t = float(raw) if raw is not None else DEFAULT_THRESHOLD
+    except (TypeError, ValueError):
+        return DEFAULT_THRESHOLD
+    return t if 0 < t <= 1 else DEFAULT_THRESHOLD
+
+
+def margin(secrets=None) -> float:
+    """ICON_MATCH_MARGIN from the environment, else Streamlit secrets, else DEFAULT_MARGIN; must be in [0, 1)."""
+    raw = os.environ.get("ICON_MATCH_MARGIN")
+    if raw is None and secrets is not None:
+        try:
+            raw = secrets.get("ICON_MATCH_MARGIN")
+        except Exception:  # noqa: BLE001  (no secrets.toml)
+            raw = None
+    try:
+        m = float(raw) if raw not in (None, "") else DEFAULT_MARGIN
+    except (TypeError, ValueError):
+        return DEFAULT_MARGIN
+    return m if 0 <= m < 1 else DEFAULT_MARGIN
+
+
+def match(index: Index | None, embedding, thresh: float, min_gap: float = DEFAULT_MARGIN,
+          k: int = NEIGHBOURS) -> dict:
+    """{"recognised", "score" (top-1 cosine similarity), "artwork" (index row, only when recognised), "next" (the
+    nearest *different* artwork: index row with its score), "gap" (score - next score), "reason" (None | "threshold" |
+    "margin"), "neighbours" (the k most similar distinct artworks, index rows with scores, most similar first)}. Recognised only if score >= thresh and gap >= min_gap. Entries within DUPLICATE_SIM of the top-1 are
+    the same image filed twice in WikiArt, so they are skipped when looking for the next different artwork."""
+    none = {"recognised": False, "score": None, "artwork": None, "next": None, "gap": None, "reason": None,
+            "neighbours": []}
+    if index is None or embedding is None:
+        return none
+    q = np.asarray(embedding, np.float32).reshape(-1)
+    if q.shape[0] != index.embeddings.shape[1]:
+        return none
+    q = q / (np.linalg.norm(q) or 1.0)
+    E, step = index.embeddings, 8192  # float16 in memory; each chunk in float32 for BLAS (about 25 MB at a time)
+    s = np.concatenate([E[i:i + step].astype(np.float32) @ q for i in range(0, len(E), step)])
+    top = np.argpartition(-s, min(50, len(s) - 1))[:51] if len(s) > 51 else np.arange(len(s))
+    top = top[np.argsort(-s[top])]
+    i = int(top[0])
+    score = float(s[i])
+    lead = E[i].astype(np.float32)
+    j = next((int(k) for k in top[1:] if float(E[int(k)].astype(np.float32) @ lead) < DUPLICATE_SIM), None)
+    nxt = index.row(j, float(s[j])) if j is not None else None
+    gap = score - float(s[j]) if j is not None else 1.0
+    reason = "threshold" if score < thresh else "margin" if gap < min_gap else None
+    picked: list = []  # distinct artworks: skip entries within DUPLICATE_SIM of one already picked
+    for c in top:
+        c = int(c)
+        e = E[c].astype(np.float32)
+        if all(float(E[p].astype(np.float32) @ e) < DUPLICATE_SIM for p in picked):
+            picked.append(c)
+        if len(picked) == k:
+            break
+    return {"recognised": reason is None, "score": score, "artwork": index.row(i, score) if reason is None else None,
+            "next": nxt, "gap": gap, "reason": reason,
+            "neighbours": [index.row(c, float(s[c])) for c in picked]}
+
+
+def known(example: dict) -> dict:
+    """A gallery example: identified by its artwork ID, no index needed (score None = not a similarity match)."""
+    artist, title, year = core.example_parts(example, "")
+    return {"recognised": True, "score": None, "next": None, "gap": None, "reason": None, "neighbours": [],
+            "artwork": {"artwork_id": example["artwork_id"], "artist": artist, "title": title, "year": year,
+                        "style": example.get("style", ""), "score": None}}
+
+
+# ---------------------------------------------------------------- 2. sources
+@dataclass
+class Source:
+    kind: str    # "wikiart" | "wikidata" | "iconclass" | "wikipedia" | "museum" | "level1"
+    title: str   # shown as the link text and given to the model as the document title
+    url: str     # "" for Level 1 (the app's own description)
+    text: str    # what the model may cite
+    facts: list = field(default_factory=list)  # [(field slug, value)]: the template Level 2 (no model)
+    facts_zh: dict = field(default_factory=dict)  # field slug -> value with Traditional Chinese labels where they exist
+
+
+@dataclass
+class Sources:
+    items: list = field(default_factory=list)
+    failed: list = field(default_factory=list)  # names of sources that could not be reached
+
+
+def http_get(url: str, params: dict | None = None):
+    """GET -> parsed JSON. Raises on any network, HTTP or decoding error. Monkeypatched in the tests."""
+    import requests
+    r = requests.get(url, params=params, timeout=WIKIDATA_TIMEOUT if url.startswith(WIKIDATA_SPARQL) else TIMEOUT,
+                     headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
+    r.raise_for_status()
+    return r.json()
+
+
+def slugs(artwork_id: str) -> tuple[str, str]:
+    """'Early_Renaissance/pietro-perugino_the-adoration-of-the-magi-1473' -> ('pietro-perugino', 'the-adoration-...')."""
+    a, _, t = artwork_id.split("/")[-1].partition("_")
+    return a, t
+
+
+_DUP_SUFFIX = re.compile(r"\(\d+\)$")
+
+
+def wikiart_url(artwork_id: str) -> tuple[str, bool]:
+    """(URL, exact). The ArtEmis ID is WikiArt's artist slug and image file name, which equals the artwork's page
+    slug (20 of 20 random index entries open; 70 of 72 study entries match the URL WikiArt's API gave). File names
+    ending in "(n)" (1,693 entries) are second images with the same name: their page slug is not derivable
+    ("-n" opened for 3 of 10), so those link to the artist's WikiArt page instead (exact = False)."""
+    a, t = slugs(artwork_id)
+    if _DUP_SUFFIX.search(t):
+        return f"https://www.wikiart.org/en/{a}", False
+    return f"https://www.wikiart.org/en/{a}/{t}", True
+
+
+def wikiart_source(art: dict) -> Source:
+    rows = [("Title", art["title"]), ("Artist", art["artist"]), ("Date", art.get("year")), ("Style", art.get("style"))]
+    text = "\n".join(f"{k}: {v}" for k, v in rows if v)
+    url, exact = wikiart_url(art["artwork_id"])
+    title = f"WikiArt: {art['artist']}, {art['title']}" + ("" if exact else " (artist page; the artwork's own page is "
+                                                                          "not known)")
+    return Source("wikiart", title, url, text)
+
+
+def _norm(s: str) -> str:
+    return re.sub(r"^(the|a|an) ", "", re.sub(r"[^a-z0-9 ]", "", s.lower()).strip())
+
+
+_TITLE_STOP = {"the", "a", "an", "of", "in", "on", "at", "with", "and", "to", "for", "by", "from"}
+
+
+def _title_words(s: str) -> frozenset:
+    """A title's content words in any order: "Arrest of Christ" and "Christ's Arrest" -> {arrest, christ}."""
+    s = re.sub(r"['’]s\b", "", s.lower())
+    return frozenset(w for w in re.findall(r"[a-z0-9]+", s) if w not in _TITLE_STOP)
+
+
+def _sparql(query: str, get) -> list:
+    return get(WIKIDATA_SPARQL, {"query": query, "format": "json"})["results"]["bindings"]
+
+
+def _val(b, k):
+    return b.get(k, {}).get("value", "")
+
+
+def _qid(uri: str) -> str:
+    return uri.rsplit("/", 1)[-1]
+
+
+def wikidata_link(art: dict, get) -> tuple[str | None, str | None]:
+    """(artwork QID, artist QID). The artwork by its WikiArt ID (P6002) when Wikidata has it, else among the artist's
+    works (creator P170 = the artist's WikiArt ID) the one whose English label equals the title; when the slug gives a
+    year, the work whose inception year is nearest to it (within YEAR_TOLERANCE, and unique). Only if no label equals
+    the title: the one work whose label has the same content words in another order (_title_words, at least two words)
+    and the same inception year ("Arrest of Christ", 1538 = "Christ's Arrest", 1538). Ambiguous = no artwork."""
+    a, t = slugs(art["artwork_id"])
+    t = _DUP_SUFFIX.sub("", t)  # "(n)": WikiArt's slug is unknown, so the direct lookup would never match
+    rows = _sparql(f'SELECT ?i WHERE {{ ?i wdt:P6002 "{a}/{t}" }} LIMIT 2', get) if t == slugs(art["artwork_id"])[1] else []
+    direct = _qid(_val(rows[0], "i")) if len(rows) == 1 else None
+    rows = _sparql(f'''SELECT ?c ?i ?l (YEAR(?d) AS ?y) WHERE {{ ?c wdt:P6002 "{a}" .
+        OPTIONAL {{ ?i wdt:P170 ?c ; rdfs:label ?l . FILTER(LANG(?l) = "en") OPTIONAL {{ ?i wdt:P571 ?d }} }} }}''', get)
+    artist = _qid(_val(rows[0], "c")) if rows else None
+    if direct:
+        return direct, artist
+    want = _norm(art["title"])
+    years: dict = {}  # same-title works by this artist -> their inception years
+    for b in rows:
+        if _val(b, "l") and _norm(_val(b, "l")) == want:
+            y = _val(b, "y")
+            years.setdefault(_qid(_val(b, "i")), set()).update({int(y)} if re.fullmatch(r"-?\d+", y) else set())
+    if not art.get("year"):
+        return (next(iter(years)) if len(years) == 1 else None), artist
+    y0 = int(art["year"])
+    words = _title_words(art["title"])
+    if not years and len(words) >= 2:  # no exact title: same words in another order, same year, one work only
+        same = {_qid(_val(b, "i")) for b in rows if _val(b, "l") and _val(b, "y") == str(y0)
+                and _title_words(_val(b, "l")) == words}
+        return (same.pop() if len(same) == 1 else None), artist
+    dist = {q: min(abs(y - y0) for y in ys) for q, ys in years.items() if ys}
+    near = {q: d for q, d in dist.items() if d <= YEAR_TOLERANCE}
+    best = [q for q, d in near.items() if d == min(near.values())] if near else []
+    return (best[0] if len(best) == 1 else None), artist
+
+
+WIKIDATA_FIELDS = [("P180", "depicts"), ("P921", "main subject"), ("P1257", "Iconclass notation (depicts)"),
+                   ("P88", "commissioned by"), ("P276", "location"), ("P195", "collection"), ("P571", "inception"),
+                   ("P170", "creator"), ("P136", "genre"), ("P186", "made from material")]
+# the statements the template Level 2 shows, in this order: Wikidata property -> fact slug (i18n "icon_f_<slug>")
+TEMPLATE_FIELDS = {"P180": "depicts", "P921": "main_subject", "P1257": "iconclass", "P88": "commissioned_by",
+                   "P571": "inception", "P276": "location", "P195": "collection"}
+FACT_SLUGS = (*TEMPLATE_FIELDS.values(), "summary", "museum_subjects")
+SENTENCE_SLUGS = (*FACT_SLUGS, "iconclass_text", "artist_summary")  # compose_level2: i18n "icon_s_<slug>"
+
+
+def wikidata_facts(qid: str, get) -> tuple[Source | None, dict]:
+    """The artwork's statements as a citable text, plus the links used for the next sources:
+    {"enwiki": article title, "collections": [QID], "met": id, "artic": id, "cleveland": accession number}."""
+    vals = " ".join(f"wdt:{p}" for p, _ in WIKIDATA_FIELDS)
+    rows = _sparql(f'''SELECT ?p ?v ?vl ?vt ?vh ?vk WHERE {{ VALUES ?p {{ {vals} }} wd:{qid} ?p ?v .
+        OPTIONAL {{ ?v rdfs:label ?vl . FILTER(LANG(?vl) = "en") }}
+        OPTIONAL {{ ?v rdfs:label ?vt . FILTER(LANG(?vt) = "zh-tw") }}
+        OPTIONAL {{ ?v rdfs:label ?vh . FILTER(LANG(?vh) = "zh-hant") }}
+        OPTIONAL {{ ?v rdfs:label ?vk . FILTER(LANG(?vk) = "zh-hk") }} }}''', get)
+    names = dict(WIKIDATA_FIELDS)
+    facts: dict = {}
+    by_prop: dict = {}
+    by_prop_zh: dict = {}  # Traditional Chinese labels (zh-tw, zh-hant, zh-hk; never Simplified), else English
+    for b in rows:
+        p = _qid(_val(b, "p"))
+        v = _val(b, "vl") or _val(b, "v")
+        if p == "P571":
+            v = v[:4] if re.match(r"^\d{4}", v) else v
+        facts.setdefault(names.get(p, p), []).append(v)
+        by_prop.setdefault(p, []).append(v)
+        by_prop_zh.setdefault(p, []).append(v if p == "P571" else _val(b, "vt") or _val(b, "vh") or _val(b, "vk") or v)
+    links = {"collections": [_qid(_val(b, "v")) for b in rows if _qid(_val(b, "p")) == "P195"]}
+    extra = _sparql(f'''SELECT ?enwiki ?met ?artic ?cma ?wikiart WHERE {{
+        OPTIONAL {{ ?a schema:about wd:{qid} ; schema:isPartOf <https://en.wikipedia.org/> ; schema:name ?enwiki }}
+        OPTIONAL {{ wd:{qid} wdt:P6002 ?wikiart }}
+        OPTIONAL {{ wd:{qid} wdt:P3634 ?met }} OPTIONAL {{ wd:{qid} wdt:P4610 ?artic }}
+        OPTIONAL {{ wd:{qid} p:P217 ?s . ?s ps:P217 ?cma ; pq:P195 wd:Q657415 }} }} LIMIT 1''', get)
+    if extra:
+        e = extra[0]
+        links.update({k: _val(e, src) or None for k, src in
+                      (("enwiki", "enwiki"), ("met", "met"), ("artic", "artic"), ("cleveland", "cma"),
+                       ("wikiart", "wikiart"))})
+    if not facts:
+        return None, links
+    text = "\n".join(f"{k}: {'; '.join(dict.fromkeys(v))}" for k, v in facts.items())
+    tfacts = [(slug, "; ".join(dict.fromkeys(by_prop[p]))) for p, slug in TEMPLATE_FIELDS.items() if p in by_prop]
+    zh = {slug: "；".join(dict.fromkeys(by_prop_zh[p])) for p, slug in TEMPLATE_FIELDS.items() if p in by_prop_zh}
+    links["iconclass"] = list(dict.fromkeys(by_prop.get("P1257", [])))
+    return Source("wikidata", f"Wikidata {qid}", f"https://www.wikidata.org/wiki/{qid}", text, tfacts, zh), links
+
+
+def wikipedia(title: str, get, about: str) -> Source | None:
+    d = get(WIKIPEDIA_SUMMARY + quote(title.replace(" ", "_"), safe=""))
+    text = d.get("extract", "").strip()
+    if not text or d.get("type") == "disambiguation":
+        return None
+    url = d.get("content_urls", {}).get("desktop", {}).get("page") or f"https://en.wikipedia.org/wiki/{quote(title)}"
+    first = " ".join(re.split(r"(?<=[.!?])\s+", text)[:2])  # the template quotes the first two sentences
+    return Source("wikipedia", f"Wikipedia ({about}): {d.get('title', title)}", url, text,
+                  [("summary" if about == "artwork" else "artist_summary", first)])
+
+
+def iconclass(notation: str, get) -> Source | None:
+    """Iconclass's own English definition of a notation (iconclass.org/<notation>.json)."""
+    d = get(ICONCLASS_URL + quote(notation) + ".json")
+    text = ((d.get("txt") or {}).get("en") or "").strip()
+    if not text:
+        return None
+    return Source("iconclass", f"Iconclass {notation}", iconclass_url(notation), f"{notation}: {text}",
+                  [("iconclass_text", f"{notation}|{text}")])
+
+
+def _strip_html(s: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", s or "")).strip()
+
+
+def museum(links: dict, get) -> list:
+    out = []
+    if links.get("met"):
+        d = get(f"https://collectionapi.metmuseum.org/public/collection/v1/objects/{links['met']}")
+        keys = ["title", "artistDisplayName", "objectDate", "medium", "culture", "period", "creditLine"]
+        text = "\n".join(f"{k}: {d[k]}" for k in keys if d.get(k))
+        tags = "; ".join(t.get("term", "") for t in d.get("tags") or [])
+        text += f"\ntags: {tags}" if tags else ""
+        out.append(Source("museum", f"{MUSEUMS['Q160236']}: {d.get('title', '')}",
+                          d.get("objectURL") or f"https://www.metmuseum.org/art/collection/search/{links['met']}", text,
+                          [("museum_subjects", tags)] if tags else []))
+    if links.get("artic"):
+        d = get(f"https://api.artic.edu/api/v1/artworks/{links['artic']}",
+                {"fields": "id,title,artist_display,date_display,place_of_origin,medium_display,description,"
+                           "subject_titles,style_titles,credit_line"})["data"]
+        rows = [("title", d.get("title")), ("artist", d.get("artist_display")), ("date", d.get("date_display")),
+                ("place of origin", d.get("place_of_origin")), ("medium", d.get("medium_display")),
+                ("subjects", "; ".join(d.get("subject_titles") or [])), ("credit line", d.get("credit_line")),
+                ("description", _strip_html(d.get("description")))]
+        subjects = "; ".join(d.get("subject_titles") or [])
+        out.append(Source("museum", f"{MUSEUMS['Q239303']}: {d.get('title', '')}",
+                          f"https://www.artic.edu/artworks/{d.get('id', links['artic'])}",
+                          "\n".join(f"{k}: {v}" for k, v in rows if v),
+                          [("museum_subjects", subjects)] if subjects else []))
+    if links.get("cleveland"):
+        d = get(f"https://openaccess-api.clevelandart.org/api/artworks/{quote(links['cleveland'], safe='')}")["data"]
+        rows = [("tombstone", d.get("tombstone")), ("description", _strip_html(d.get("description"))),
+                ("did you know", _strip_html(d.get("did_you_know")))]
+        out.append(Source("museum", f"{MUSEUMS['Q657415']}: {d.get('title', '')}",
+                          d.get("url") or "https://www.clevelandart.org/art/collection",
+                          "\n".join(f"{k}: {v}" for k, v in rows if v)))
+    return [s for s in out if s.text]
+
+
+def _try(failed: list, name: str, fn, default=None):
+    try:
+        return fn()
+    except Exception:  # noqa: BLE001  (offline, timeout, HTTP error, unexpected JSON: the source is unavailable)
+        failed.append(name)
+        return default
+
+
+def _retry_wikidata(get):
+    """One retry, after WIKIDATA_RETRY_WAIT, for a failed Wikidata query (timeouts and 429/5xx are common there)."""
+    def g(url, params=None):
+        try:
+            return get(url, params)
+        except Exception:  # noqa: BLE001
+            if not url.startswith(WIKIDATA_SPARQL):
+                raise
+            time.sleep(WIKIDATA_RETRY_WAIT)
+            return get(url, params)
+    return g
+
+
+def gather_sources(art: dict, get=None) -> Sources:
+    """All the sources for a recognised artwork. Never raises; unreachable sources are listed in .failed."""
+    get = _retry_wikidata(get or http_get)
+    out = Sources([wikiart_source(art)])
+    qid, artist_qid = _try(out.failed, "Wikidata", lambda: wikidata_link(art, get), (None, None))
+    links: dict = {}
+    if qid:
+        src, links = _try(out.failed, "Wikidata", lambda: wikidata_facts(qid, get), (None, {}))
+        out.items += [src] if src else []
+        if links.get("wikiart") and "/" in links["wikiart"]:  # WikiArt's own artwork ID, as Wikidata records it
+            w = out.items[0]
+            w.url = f"https://www.wikiart.org/en/{quote(links['wikiart'], safe='/')}"
+            w.title = w.title.replace(" (artist page; the artwork's own page is not known)", "")
+    for n in (links.get("iconclass") or [])[:MAX_ICONCLASS]:
+        s = _try(out.failed, "Iconclass", lambda n=n: iconclass(n, get))
+        out.items += [s] if s else []
+    if links.get("enwiki"):
+        s = _try(out.failed, "Wikipedia", lambda: wikipedia(links["enwiki"], get, "artwork"))
+        out.items += [s] if s else []
+    if artist_qid:
+        def artist_page():
+            rows = _sparql(f'''SELECT ?n WHERE {{ ?a schema:about wd:{artist_qid} ;
+                schema:isPartOf <https://en.wikipedia.org/> ; schema:name ?n }} LIMIT 1''', get)
+            return wikipedia(_val(rows[0], "n"), get, "artist") if rows else None
+        s = _try(out.failed, "Wikipedia", artist_page)
+        out.items += [s] if s else []
+    if any(links.get(k) for k in ("met", "artic", "cleveland")):
+        out.items += _try(out.failed, "museum", lambda: museum(links, get), [])
+    out.failed = list(dict.fromkeys(out.failed))
+    return out
+
+
+_SOURCES: OrderedDict = OrderedDict()  # artwork ID -> Sources: complete lookups only (memory, this process)
+_SOURCES_LOCK = threading.Lock()
+
+
+def cached_sources(art: dict, get=None) -> Sources:
+    """gather_sources(), remembered per artwork while every source answered; a lookup with a failure is not kept, so
+    the next request tries again."""
+    key = art["artwork_id"]
+    with _SOURCES_LOCK:
+        if key in _SOURCES:
+            _SOURCES.move_to_end(key)
+            return _SOURCES[key]
+    s = gather_sources(art, get)
+    if not s.failed:
+        with _SOURCES_LOCK:
+            _SOURCES[key] = s
+            while len(_SOURCES) > SOURCE_CACHE_MAX:
+                _SOURCES.popitem(last=False)
+    return s
+
+
+def clear_source_cache() -> None:
+    with _SOURCES_LOCK:
+        _SOURCES.clear()
+
+
+# ---------------------------------------------------------------- possible subjects (CLIP zero-shot, local)
+@dataclass
+class Subjects:
+    rows: list             # the curated list (iconclass_subjects.json): notation, en, zh, group, prompt, iconclass
+    embeddings: np.ndarray  # (n, 768) L2-normalised text embeddings, prompt-ensembled
+    logit_scale: float      # CLIP's learned temperature (100)
+
+
+def load_subjects(json_path=SUBJECTS_JSON, npz_path=SUBJECTS_NPZ, clip: str | None = None) -> Subjects | None:
+    """The curated Iconclass subjects with their CLIP text embeddings, or None if missing or built with another CLIP."""
+    try:
+        meta = json.loads(Path(json_path).read_text(encoding="utf-8"))
+        z = np.load(npz_path)
+    except (OSError, ValueError):
+        return None
+    if clip is not None and (str(z["clip"]) != clip or meta.get("clip") != clip):
+        return None
+    if [r["notation"] for r in meta["subjects"]] != [str(n) for n in z["notations"]]:
+        return None
+    return Subjects(meta["subjects"], z["embeddings"].astype(np.float32), float(z["logit_scale"]))
+
+
+def possible_subjects(subjects: Subjects | None, embedding, k: int = TOP_SUBJECTS) -> list:
+    """[(subject row, similarity)] for the k best-matching subjects, best first. similarity: the raw CLIP cosine
+    similarity between the image and the subject's (prompt-ensembled) description. It only orders the list: for
+    artworks the best subject usually scores 0.18-0.28 (3,000 index works, 2026-12-08); it is not a probability."""
+    if subjects is None or embedding is None:
+        return []
+    q = np.asarray(embedding, np.float32).reshape(-1)
+    if q.shape[0] != subjects.embeddings.shape[1]:
+        return []
+    q = q / (np.linalg.norm(q) or 1.0)
+    sims = subjects.embeddings @ q
+    return [(subjects.rows[int(i)], float(sims[i])) for i in np.argsort(-sims)[:k]]
+
+
+# Iconclass notation prefix -> subject group (Level 3 guided questions), longest prefix first
+_GROUP_PREFIXES = [("11H", "saint"), ("11G", "saint"), ("11K", "saint"), ("11F", "bible"), ("11D", "bible"),
+                   ("7", "bible"), ("9", "myth"), ("8", "myth"), ("25H", "landscape"), ("25I", "landscape"),
+                   ("46C", "landscape"), ("25G", "still_life"), ("41C1", "still_life"), ("41C5", "daily"),
+                   ("41C", "still_life"), ("45", "history"), ("44", "history"), ("61B", "portrait"),
+                   ("4", "daily"), ("3", "general")]
+
+
+def subject_group(notation: str) -> str:
+    """The guided-question group for an Iconclass notation ("general" when none fits)."""
+    for prefix, g in _GROUP_PREFIXES:
+        if notation.startswith(prefix):
+            return g
+    return "general"
+
+
+GENRE_GROUPS = {"religious painting": "bible", "mythological painting": "myth", "landscape": "landscape",
+                "cityscape": "landscape", "marina": "landscape", "genre painting": "daily", "portrait": "portrait",
+                "self-portrait": "portrait", "still life": "still_life", "flower painting": "still_life",
+                "history painting": "history", "battle painting": "history", "allegorical painting": "myth"}
+
+
+# ---------------------------------------------------------------- Level 2 without a model
+@dataclass
+class Block:
+    head: str                 # the work this block is about (localised), with its similarity for a similar work
+    segments: list            # [Segment]: cited sentences
+    similar: bool = False     # a similar work (the image was not identified), not the image's own artwork
+
+
+def _who(art: dict, lang: str) -> str:
+    title = art.get("title") or i18n.t(lang, "untitled")
+    year = f", {art['year']}" if art.get("year") else ""
+    return i18n.t(lang, "icon_s_who", artist=art.get("artist") or "?", title=title, year=year)
+
+
+def _sentences(src: Source, i: int, lang: str, zh_labels: dict) -> list:
+    """The cited sentences one source gives (i = its index in the documents)."""
+    out = []
+    if src.kind == "wikiart":
+        rows = dict(line.split(": ", 1) for line in src.text.splitlines() if ": " in line)
+        style = i18n.style(lang, rows["Style"]) if rows.get("Style") else ""
+        out.append(i18n.t(lang, "icon_s_wikiart", style=i18n.t(lang, "icon_s_style", style=style) if style else ""))
+    values = src.facts_zh if lang == "zh" else {}
+    for slug, value in src.facts:
+        if not value or slug not in SENTENCE_SLUGS:
+            continue
+        if slug == "iconclass_text":
+            n, _, text = value.partition("|")
+            zh = zh_labels.get(n, "")
+            out.append(i18n.t(lang, "icon_s_iconclass_text", n=n, text=text,
+                              zh=i18n.t(lang, "icon_s_zh_label", label=zh) if lang == "zh" and zh else ""))
+        elif slug == "museum_subjects":
+            out.append(i18n.t(lang, "icon_s_museum_subjects", museum=src.title.split(":")[0], v=value))
+        else:
+            v = values.get(slug, value)
+            out.append(i18n.t(lang, f"icon_s_{slug}", v=v))
+    return [Segment(t, [i]) for t in out]
+
+
+def compose_level2(works: list, lang: str, subjects: Subjects | None = None) -> tuple[list, list]:
+    """Level 2 from the sources, without a model. works: [(artwork row, Sources, similar)] where similar=True marks a
+    CLIP neighbour of an unidentified image. -> ([Block], documents): every sentence cites the document it comes from
+    (an index into documents); documents shared by several works are listed once."""
+    zh_labels = {r["notation"]: r["zh"] for r in subjects.rows} if subjects else {}
+    docs: list = []
+    where: dict = {}
+    blocks = []
+    for rank, (art, srcs, similar) in enumerate(works, 1):
+        segs = []
+        for src in srcs.items:
+            if src.kind == "level1":
+                continue
+            key = (src.kind, src.url, src.title)
+            if key not in where:
+                where[key] = len(docs); docs.append(src)
+            segs += _sentences(src, where[key], lang, zh_labels)
+        who = _who(art, lang)
+        if similar:
+            score = f"{art['score']:.3f}" if art.get("score") is not None else "?"
+            head = i18n.t(lang, "icon_s_similar_h", rank=rank, who=who, score=score)
+        else:
+            head = who
+        blocks.append(Block(head, segs, similar))
+    return blocks, docs
+
+
+def block_notations(blocks_sources: list) -> list:
+    """Iconclass notations recorded by Wikidata for the works (in order), for the guided questions."""
+    out = []
+    for srcs in blocks_sources:
+        for src in srcs.items:
+            out += [v.partition("|")[0] for slug, v in src.facts if slug == "iconclass_text"]
+    return list(dict.fromkeys(out))
+
+
+# ---------------------------------------------------------------- 3. generate (only with ICON_LLM_ENABLED)
+@dataclass
+class Provider:
+    name: str              # "gemini" | "ollama" | "template"
+    model: str = ""
+    key: str | None = None  # Gemini only; never shown
+    url: str = ""           # Ollama only
+
+
+def _setting(name: str, secrets=None, default=None):
+    """Environment first, then Streamlit secrets, then the default."""
+    v = os.environ.get(name)
+    if v is None and secrets is not None:
+        try:
+            v = secrets.get(name)
+        except Exception:  # noqa: BLE001  (no secrets.toml)
+            v = None
+    return default if v in (None, "") else str(v)
+
+
+def llm_enabled(secrets=None) -> bool:
+    """ICON_LLM_ENABLED (environment, then Streamlit secrets): "1", "true", "yes" or "on" turn the LLM draft on.
+    Off by default: Level 2 is then written from the sources by templates and nothing is sent to a model."""
+    return (_setting("ICON_LLM_ENABLED", secrets, "") or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def sources_enabled(secrets=None) -> bool:
+    """ICON_SOURCES (environment, then Streamlit secrets): on by default, so Level 2 looks up the published sources
+    (titles and artists only; never the image) without a tickbox. "0", "false", "no" or "off" turn the lookup off,
+    for an offline installation; the test suite does so (tests/conftest.py) unless a test is about the lookup."""
+    return (_setting("ICON_SOURCES", secrets, "on") or "").strip().lower() not in ("0", "false", "no", "off")
+
+
+def provider(secrets=None) -> Provider:
+    """The template (no model) unless ICON_LLM_ENABLED is on. Then ICON_LLM_PROVIDER: "gemini" (default), "ollama" or
+    "none"; Gemini without GEMINI_API_KEY, "none" and any unknown value mean the template."""
+    if not llm_enabled(secrets):
+        return Provider("template")
+    name = (_setting("ICON_LLM_PROVIDER", secrets, "gemini") or "gemini").strip().lower()
+    if name == "ollama":
+        return Provider("ollama", _setting("ICON_OLLAMA_MODEL", secrets, OLLAMA_MODEL),
+                        url=_setting("ICON_OLLAMA_URL", secrets, OLLAMA_URL).rstrip("/"))
+    key = _setting("GEMINI_API_KEY", secrets)
+    if name == "gemini" and key:
+        return Provider("gemini", _setting("ICON_GEMINI_MODEL", secrets, GEMINI_MODEL), key=key)
+    return Provider("template")
+
+
+SYSTEM = """You assist with an iconological reading of an artwork after Erwin Panofsky (Studies in Iconology, 1939).
+You receive the image and numbered documents. Facts must come only from the documents: never add a fact (a name, a \
+date, a place, a patron, a story, a symbol's meaning) that no document states, however well known you believe it to \
+be. End every sentence that states a fact from a document with the number of each document it comes from in square \
+brackets, for example [1] or [2][3]; use only the document numbers given, and cite a document only for what that \
+document itself says. When a sentence describes something you can only see in the image (figures, poses, gestures, \
+objects, setting, light), end it with [image] instead, written exactly so in every language; never cite a document \
+for something that is only visible. [image] sentences are pre-iconographic: describe only what is visible, for \
+example "a woman holds an infant on her lap", and never name figures, saints, stories, subjects or symbols in them \
+(such as the Virgin Mary, the Christ Child, Saint Joseph or the Magi); any such identification must cite a document \
+that states it. The Level 1 description contains only the palette (hex codes with approximate colour names), \
+brightness, contrast, warm/cool colour shares, a one-line visual description and the emotion estimates: cite it only \
+for those, and for colour names only those it lists. Its \
+emotion percentages are the emotion model's estimate of how ArtEmis annotators would respond: always describe them \
+that way, never as what viewers feel, experience or perceive. If the documents do not support a point, write that \
+the sources do not say. Plain prose: no headings, lists, bold or links, except the section markers."""
+
+TASK_MATCHED = """The artwork was identified as: {who}. If the image plainly shows a different work, say so in one \
+sentence at the start of Level 2 and continue only with what the documents say.
+
+Write two sections, each starting with its marker on its own line:
+{l2}
+Level 2, iconographic analysis (about 80-150 words): the figures, their attributes, the symbols and the narrative or \
+theme, each identified from the documents and related to what is visible in the image.
+{l3}
+Level 3, iconological interpretation, a short draft (about 80-150 words): patron or commission, place, period, and the \
+devotional or cultural meaning, as far as the documents state them.
+{lang}"""
+
+TASK_UNMATCHED = """The artwork was not identified. The only document is the app's automatic Level 1 description.
+Write one section starting with its marker on its own line:
+{l2}
+Unconfirmed hypotheses (about 60-120 words): what the visible figures, objects and attributes could suggest about \
+subject or theme, each phrased as a possibility ("could", "may"), never as a fact, ending sentences about what you \
+see with [image] and citing the Level 1 description [{n}] only for its measurements. Do not name a specific artwork, \
+artist, patron, date or place.
+{lang}"""
+
+LANG_NOTE = {"en": "Write in English.", "zh": "Write in Traditional Chinese as used in Taiwan (繁體中文)."}
+
+
+@dataclass
+class Segment:
+    text: str
+    cites: list               # 0-based indices into the documents list (sources, then Level 1 last)
+    label: str | None = None  # template facts: a FACT_SLUGS entry, shown as "<label>: text"
+    image: bool = False       # marked [image]: described from the image itself, no document states it
+    flags: list = field(default_factory=list)  # post-check findings, e.g. "emotion" (wording about viewers' feelings)
+
+
+@dataclass
+class Analysis:
+    level2: list = field(default_factory=list)  # [Segment]
+    level3: list = field(default_factory=list)
+    unconfirmed: bool = False
+    template: bool = False   # Level 2 assembled from source facts, no model
+    provider: str = "template"
+    error: str | None = None  # "refused" | "auth" | "rate" | "busy" | "connection" | "api" | "truncated" | "empty"
+    detail: str = ""          # the error's HTTP status or exception class, never the key or the prompt
+
+
+def jpeg_bytes(img) -> bytes:
+    """The image as JPEG (max 1568 px; EXIF and file name dropped)."""
+    im = img.convert("RGB")
+    im.thumbnail((1568, 1568))
+    b = io.BytesIO()
+    im.save(b, "JPEG", quality=88)
+    return b.getvalue()
+
+
+def documents(level1: str, sources: list) -> list:
+    return list(sources) + [Source("level1", "Level 1: automatic pre-iconographic description (ArtFAE-Net)", "",
+                                   level1)]
+
+
+def build_prompt(level1: str, sources: list, art: dict | None, lang: str) -> tuple[str, list]:
+    """-> (the user prompt with numbered documents and the task, the documents in number order)."""
+    docs = documents(level1, sources)
+    blocks = "\n\n".join(f"[{i}] {d.title}" + (f" ({d.url})" if d.url else "") + f"\n{d.text}"
+                         for i, d in enumerate(docs, 1))
+    if art:
+        who = f"{art['artist']}, {art['title']}" + (f" ({art['year']})" if art.get("year") else "")
+        task = TASK_MATCHED.format(who=who, l2=L2, l3=L3, lang=LANG_NOTE[lang])
+    else:
+        task = TASK_UNMATCHED.format(l2=L2, n=len(docs), lang=LANG_NOTE[lang])
+    return f"Documents:\n\n{blocks}\n\nTask:\n{task}", docs
+
+
+_CITE = re.compile(r"((?:\s*\[\s*(?:\d+(?:\s*(?:[,;，、]|[-–])\s*\d+)*|image|IMAGE|Image)\s*\])+)")
+
+
+def _numbers(group: str, n_docs: int) -> list:
+    out = []
+    for inner in re.findall(r"\[([^\]]*)\]", group):
+        for part in re.split(r"[,;，、]", inner):
+            m = re.fullmatch(r"\s*(\d+)\s*(?:[-–]\s*(\d+)\s*)?", part)
+            if not m:
+                continue
+            a, b = int(m.group(1)), int(m.group(2) or m.group(1))
+            out += [k - 1 for k in range(a, min(b, a + 20) + 1) if 1 <= k <= n_docs]
+    return sorted(set(out))
+
+
+def parse_cited(text: str, n_docs: int) -> list:
+    """Model text with [n] markers -> [Segment]: each run of text keeps the valid citations that follow it; numbers
+    outside 1..n_docs are dropped, and a run with none left is uncited. Punctuation after a marker stays with the
+    sentence it ends."""
+    parts = _CITE.split(text)
+    segs: list = []
+    for i, p in enumerate(parts):
+        if i % 2:  # a citation group
+            if segs:
+                segs[-1].cites = sorted(set(segs[-1].cites) | set(_numbers(p, n_docs)))
+                segs[-1].image = segs[-1].image or "image" in p.lower()
+            continue
+        if segs and p and p[0] in ".,;:。，；：!?！？":  # p may be "" when a citation ends the text
+            m = re.match(r"[.,;:。，；：!?！？]+", p)
+            segs[-1].text += m.group(0)
+            p = p[m.end():]
+        if p.strip():
+            segs.append(Segment(p, []))
+    out = []  # a citation covers only the sentence it ends: earlier sentences of the same run are uncited
+    for sg in segs:
+        sents = [x for x in re.split(r"(?<=[.!?。！？])(?=\s|[^\s.!?。！？\d])", sg.text) if x.strip()]
+        out += [Segment(x, []) for x in sents[:-1]] + [Segment(sents[-1] if sents else sg.text, sg.cites,
+                                                                image=sg.image)]
+    if out:
+        out[0].text = out[0].text.lstrip()
+    return out
+
+
+def split_levels(text: str, n_docs: int) -> tuple[list, list]:
+    t = text.replace("**", "")
+    if L3 in t:
+        a, b = t.split(L3, 1)
+    else:
+        a, b = t, ""
+    a = a.replace(L2, "")
+    return parse_cited(a.strip(), n_docs), parse_cited(b.replace(L2, "").strip(), n_docs)
+
+
+# ---- post-checks on the model's text (heuristic; the prompt states the same rules)
+_STOP = set("""a an the and or but nor of in on at to for from by with as is are was were be been being this that these
+those its it it's their there here which who whom whose what while than then also both each such into onto over under
+about across against between through during within without per not no only very more most less least much many some
+any all other another same own can could may might would should will shall does do did has have had""".split())
+# what Level 1 is about: its measurements, generic words for them, colour names, the emotion names
+_L1_WORDS = set("""palette palettes colour colours color colors coloured colored colouring coloring hue hues tone tones
+tonal shade shades tint tints share shares percent percentage proportion proportions portion area areas cover covers
+covering covered account accounts accounting dominate dominates dominated dominating dominant dominance predominantly
+predominant mostly mainly largely primary primarily secondary main overall general generally total image images
+painting paintings artwork artworks work works picture composition surface brightness bright brighter darkness dark
+darker light lighter lightness luminance luminous contrast contrasts contrasting low high moderate medium muted
+saturated saturation desaturated vivid pale value values warm warmer warmth cool cooler cold measure measured
+measurements measurement attribute attributes visual description described describes shows show showing displays
+display displayed features feature exhibits exhibit has have presents present level emotion emotions emotional
+expressional qualities quality estimate estimates estimated estimation model models predicted prediction predicts
+annotator annotators artemis respond responses response would reaction reactions distribution followed next highest
+lower higher strongest top rank ranked ranks second third amusement awe contentment excitement anger disgust fear
+sadness something else noticeable slightly somewhat fairly relatively rather strongly strong weak weakly consist consists consisting comprise comprises including include includes contain
+contains containing specific particular respectively combined together range ranges ranging indicate indicates
+indicated indicating suggest suggests suggested reveal reveals revealed according based result results report reports
+reported note notes noted analysis analyses predict""".split())
+# colour words, by base name: allowed in a sentence citing Level 1 only if Level 1 names that colour (visual.colour_name)
+_COLOUR_BASE = {w: b for b, forms in {
+    "red": "red reds reddish crimson scarlet maroon", "orange": "orange oranges orangish",
+    "yellow": "yellow yellows yellowish gold golden ochre beige cream", "green": "green greens greenish olive",
+    "blue": "blue blues bluish navy teal cyan turquoise", "purple": "purple purples purplish violet",
+    "magenta": "magenta pink pinks pinkish", "brown": "brown browns brownish tan umber sienna",
+    "black": "black blacks blackish", "white": "white whites whitish", "grey": "grey greys greyish gray grays grayish",
+}.items() for w in forms.split()}
+_ZH_COLOUR = {"紅": "red", "橙": "orange", "橘": "orange", "黃": "yellow", "金": "yellow", "綠": "green", "藍": "blue",
+              "青": "blue", "紫": "purple", "粉": "magenta", "褐": "brown", "棕": "brown", "咖啡": "brown", "黑": "black",
+              "白": "white", "灰": "grey"}
+_ABSENCE = re.compile(r"(do(es)? not (say|state|mention|specify|identify|describe|give|record|indicate)|"
+                      r"sources? (do(es)? not|don't|say nothing)|not (stated|mentioned|recorded) in|no (document|source)|"
+                      r"cannot be established|來源(並)?未|文件(並)?未|資料(並)?未|未(提及|說明|記載|指出))", re.I)
+_ZH_L1 = ("色彩", "顏色", "色調", "色盤", "調色盤", "主色", "色", "亮度", "明度", "明暗", "對比", "暖色", "冷色", "比例",
+          "佔", "占", "約", "整體", "偏", "暗", "亮", "高", "低", "中等", "適中", "主要", "其次", "飽和度", "飽和",
+          "情緒", "估計", "預測", "標註者", "標註", "模型", "反應", "回應", "為主", "畫面", "作品", "圖像", "此", "這幅",
+          "該", "的", "為", "與", "和", "及", "其", "在", "中", "呈現", "顯示", "以", "有", "是", "屬", "並", "而", "了",
+          "分別", "百分之", "趣味", "敬畏", "滿足", "興奮", "憤怒", "厭惡", "恐懼", "悲傷", "其他", "紅", "綠", "藍", "黃",
+          "褐", "棕", "黑", "白", "灰", "金", "最", "較", "略", "相對", "視覺", "描述", "屬性", "數值")
+_EMOTION_FRAMING = [
+    re.compile(r"\b(viewers?|audiences?|spectators?|observers?|onlookers?|beholders?|people|the public)\b[^.;]{0,50}?"
+               r"\b(feel|feels|felt|feeling|experience|experiences|experienced|experiencing|sense|senses|perceive|"
+               r"perceives|are (moved|struck)|would feel)\b", re.I),
+    re.compile(r"\b(evokes?|evoking|elicits?|eliciting|induces?|inducing|inspires?|inspiring|arouses?|provokes?)\b"
+               r"[^.;]{0,40}?\b(in|among|for|from) (the |its |many )?(viewers?|audiences?|spectators?|people|observers?)\b",
+               re.I),
+    re.compile(r"\b(viewers?|audiences?|spectators?)['’]?s? (feelings?|emotions?|emotional (response|reaction)s?|"
+               r"responses?|reactions?)\b", re.I),
+    re.compile(r"(觀者|觀眾|觀賞者|觀看者|欣賞者|人們|大眾)[^。；]{0,12}?(感受|感到|體驗|覺得|感覺|產生)"),
+    re.compile(r"令(人|觀者|觀眾|觀賞者)[^。；]{0,4}?(感到|感受|覺得|體驗)"),
+]
+
+
+def emotion_framing(text: str) -> bool:
+    """True when a sentence states the emotion estimates as what viewers feel or experience."""
+    return any(r.search(text) for r in _EMOTION_FRAMING)
+
+
+def beyond_level1(text: str, level1: str) -> bool:
+    """True when a sentence states more than Level 1 contains (palette, brightness, contrast, warm/cool shares, the
+    one-line description, emotion estimates): two or more content words outside that vocabulary (English), or six or
+    more Chinese characters left after removing it (Traditional Chinese)."""
+    l1_colours = {_COLOUR_BASE[w] for w in re.findall(r"[a-z]+", level1.lower()) if w in _COLOUR_BASE}
+    if re.search(r"[一-鿿]", text):
+        if any(c in text and base not in l1_colours for c, base in _ZH_COLOUR.items()):
+            return True  # a colour Level 1 does not name: the model's own description
+        rest = re.sub(r"[0-9.,%#A-Fa-f]+|[^一-鿿]", "", text)
+        for t in _ZH_COLOUR:
+            rest = rest.replace(t, "")
+        for t in sorted(_ZH_L1, key=len, reverse=True):
+            rest = rest.replace(t, "")
+        return len(rest) >= 6
+    own = set(re.findall(r"[a-z]+", level1.lower()))
+    known = _STOP | _L1_WORDS | own
+
+    def supported(w):  # plurals and verb forms of a known word count as known ("predictions", "dominating")
+        return any(v in known for v in (w, w[:-1], w[:-2], w[:-3], w[:-3] + "e", w[:-2] + "e", w[:-1] + "ion"))
+    framing = {"viewer", "viewers", "audience", "audiences", "feel", "feels", "experience", "experiences", "evoke",
+               "evokes", "perceive", "people", "spectators", "observers"}  # judged by emotion_framing() instead
+    words = {w for w in re.findall(r"[a-z]+", text.lower()) if len(w) >= 3}
+    if any(_COLOUR_BASE[w] not in l1_colours for w in words if w in _COLOUR_BASE):
+        return True  # a colour Level 1 does not name: the model's own description
+    return len({w for w in words - framing if not supported(w) and w not in _COLOUR_BASE}) >= 2
+
+
+_ICON_WORDS_EN = re.compile(
+    r"\b(virgin|madonna|christ|jesus|saints?|st\.|magi|magus|apostles?|evangelists?|angels?|archangels?|cherubs?|"
+    r"cherubim|putt[io]|halos?|haloes|nimbus|god|holy|trinity|annunciation|nativity|adoration|crucifixion|"
+    r"resurrection|pietà|pieta|venus|apollo|cupid|mercury|jupiter|zeus|athena|minerva|diana|hercules|bacchus|"
+    r"dionysus|nymphs?|satyrs?|buddha|bodhisattva)\b", re.I)
+_ICON_WORDS_ZH = re.compile(r"聖母|瑪利亞|馬利亞|基督|耶穌|聖子|聖嬰|聖家|約瑟|博士|三賢|三王|聖人|聖徒|使徒|天使|"
+                            r"光環|光輪|上帝|天主|維納斯|阿波羅|邱比特|丘比特|佛陀|菩薩|聖[一-鿿]")
+_CAPS_OK = {"I", "AI", "ArtEmis", "Level", "CLIP"}
+
+
+def named_terms(docs: list) -> list:
+    """The sources' named figures and subjects: depicts / main subject / Iconclass / museum subject terms whose label
+    is capitalised (a proper name such as "Biblical Magi" or "Mary"; lower-case labels such as "ox" are objects)."""
+    out = []
+    for d in docs:
+        for slug, value in d.facts:
+            if slug in ("depicts", "main_subject", "iconclass", "museum_subjects"):
+                out += [t.strip() for t in re.split(r"[;,]", value) if len(t.strip()) >= 3 and t.strip()[0].isupper()]
+    return out
+
+
+def names_a_figure(text: str, terms: list) -> bool:
+    """True when a sentence names a figure, saint, story, subject or symbol: a term from named_terms(), a known
+    iconographic name, or a proper name (a capitalised word that does not start the sentence)."""
+    t = text.strip()
+    if any(re.search(r"(?<!\w)" + re.escape(x) + r"(?!\w)", t, re.I) for x in terms):
+        return True
+    if _ICON_WORDS_EN.search(t) or _ICON_WORDS_ZH.search(t):
+        return True
+    words = re.findall(r"[A-Za-z][\w'’-]*", t)
+    return any(w[0].isupper() and w not in _CAPS_OK for w in words[1:])
+
+
+def check_segments(segs: list, docs: list) -> list:
+    """Post-checks, in place: a sentence citing the Level 1 description but stating more than it contains loses that
+    citation and is marked [image]; an [image] sentence (no document cited) that names a figure, saint, story,
+    subject or symbol loses the marker and is shown uncited (identifications need a source); wording that turns the
+    emotion estimates into viewers' feelings is flagged."""
+    l1 = next((i for i, d in enumerate(docs) if d.kind == "level1"), None)
+    terms = named_terms(docs)
+    for s in segs:
+        if s.label:
+            continue
+        if l1 is not None and l1 in s.cites and not _ABSENCE.search(s.text) and beyond_level1(s.text, docs[l1].text):
+            s.cites = [c for c in s.cites if c != l1]
+            s.image = True
+            s.flags.append("level1")
+        if s.image and not s.cites and names_a_figure(s.text, terms):
+            s.image = False
+            s.flags.append("named")
+        if emotion_framing(s.text):
+            s.flags.append("emotion")
+    return segs
+
+
+def template_level2(sources: list) -> list:
+    """Level 2 without a model: the sources' facts in FACT_SLUGS order, each citing its source."""
+    order = {s: i for i, s in enumerate(FACT_SLUGS)}
+    items = [(order[slug], i, slug, value) for i, src in enumerate(sources) for slug, value in src.facts
+             if value and slug in order]
+    return [Segment(value, [i], slug) for _, i, slug, value in sorted(items)]
+
+
+def http_post(url: str, payload: dict):
+    """POST JSON -> parsed JSON (Ollama). Raises on any network, HTTP or decoding error. Monkeypatched in the tests."""
+    import requests
+    r = requests.post(url, json=payload, timeout=LLM_TIMEOUT)
+    r.raise_for_status()
+    return r.json()
+
+
+def ask_gemini(p: Provider, image: bytes, prompt: str, client_factory=None) -> tuple[str, str | None]:
+    """-> (text, error). Never raises."""
+    try:
+        from google import genai
+        from google.genai import errors, types
+    except ImportError:
+        return "", "api"
+    try:
+        client = (client_factory or genai.Client)(api_key=p.key, http_options=types.HttpOptions(timeout=LLM_TIMEOUT * 1000))
+        contents = [types.Part.from_bytes(data=image, mime_type="image/jpeg"), prompt]
+        config = dict(system_instruction=SYSTEM, max_output_tokens=MAX_OUTPUT_TOKENS)
+        thinking = {"thinking_config": types.ThinkingConfig(thinking_level=THINKING_LEVEL)} if THINKING_LEVEL else {}
+        for attempt in range(3):  # at most: the request, one retry when busy, one without the thinking setting
+            try:
+                resp = client.models.generate_content(model=p.model, contents=contents,
+                                                      config=types.GenerateContentConfig(**config, **thinking))
+                break
+            except errors.APIError as e:
+                code = getattr(e, "code", None)
+                if code == 400 and "think" in str(e).lower() and thinking:  # a model without thinking levels
+                    thinking = {}
+                    continue
+                if code in (500, 503) and attempt == 0:  # "high demand": usually gone after a few seconds
+                    LOG.warning("Gemini %s busy (HTTP %s); one retry in %.0f s", p.model, code, BUSY_RETRY_WAIT)
+                    time.sleep(BUSY_RETRY_WAIT)
+                    continue
+                raise
+    except errors.APIError as e:
+        code = getattr(e, "code", None)
+        msg = str(getattr(e, "message", "") or e)
+        LOG.warning("Gemini %s request failed: HTTP %s %s: %s", p.model, code, getattr(e, "status", ""), msg[:300])
+        _LAST_ERROR.detail = f"HTTP {code} {getattr(e, 'status', '') or ''}".strip()
+        bad_key = code == 400 and any(k in msg.upper() for k in ("API KEY", "API_KEY"))
+        return "", ("auth" if code in (401, 403) or bad_key else "rate" if code == 429 else
+                    "busy" if code in (500, 503) else
+                    "refused" if code == 400 and "safety" in str(e).lower() else "api")
+    except Exception as e:  # noqa: BLE001  (network, timeout, TLS: the request did not complete)
+        LOG.warning("Gemini %s request did not complete: %s", p.model, type(e).__name__)
+        _LAST_ERROR.detail = type(e).__name__
+        return "", "connection"
+    fb = getattr(resp, "prompt_feedback", None)
+    if fb is not None and getattr(fb, "block_reason", None):
+        return "", "refused"
+    cands = getattr(resp, "candidates", None) or []
+    reason = str(getattr(getattr(cands[0], "finish_reason", None), "name", getattr(cands[0], "finish_reason", ""))
+                 if cands else "")
+    try:
+        text = resp.text or ""
+    except Exception:  # noqa: BLE001  (no text parts)
+        text = ""
+    if any(r in reason for r in ("SAFETY", "PROHIBITED", "BLOCKLIST", "SPII", "RECITATION")) and not text:
+        return "", "refused"
+    return text, ("truncated" if "MAX_TOKENS" in reason else None if text.strip() else "empty")
+
+
+def ask_ollama(p: Provider, image: bytes, prompt: str, post=None) -> tuple[str, str | None]:
+    """-> (text, error) from Ollama's /api/chat (non-streaming). Never raises."""
+    payload = {"model": p.model, "stream": False, "options": {"num_predict": 2048},
+               "messages": [{"role": "system", "content": SYSTEM},
+                            {"role": "user", "content": prompt,
+                             "images": [base64.standard_b64encode(image).decode("ascii")]}]}
+    try:
+        d = (post or http_post)(f"{p.url}/api/chat", payload)
+        text = (d.get("message") or {}).get("content", "") or ""
+    except Exception:  # noqa: BLE001  (server not running, model not pulled, timeout)
+        return "", "connection"
+    return text, ("truncated" if d.get("done_reason") == "length" else None if text.strip() else "empty")
+
+
+_ANSWERS: OrderedDict = OrderedDict()  # answer_key -> (model text, error): complete answers only
+_ANSWERS_LOCK = threading.Lock()
+
+
+def answer_key(image_sha256: str, prov: Provider, prompt: str) -> tuple:
+    """The image's SHA-256, provider, model and PROMPT_VERSION, plus a hash of the prompt (it holds the language, the
+    sources and the Level 1 text, so an answer is reused only for exactly the same request)."""
+    return (image_sha256, prov.name, prov.model, PROMPT_VERSION,
+            hashlib.sha256((SYSTEM + "\n" + prompt).encode("utf-8")).hexdigest())
+
+
+def clear_answer_cache() -> None:
+    with _ANSWERS_LOCK:
+        _ANSWERS.clear()
+
+
+def _ask_cached(prov: Provider, image: bytes, image_sha256: str, prompt: str, gemini_factory, post, store=True):
+    key = answer_key(image_sha256, prov, prompt)
+    with _ANSWERS_LOCK:
+        if key in _ANSWERS:
+            _ANSWERS.move_to_end(key)
+            return _ANSWERS[key]
+    text, err = (ask_gemini(prov, image, prompt, gemini_factory) if prov.name == "gemini" else
+                 ask_ollama(prov, image, prompt, post))
+    if store and text.strip() and err is None:  # errors, cut-off and empty answers are asked again next time
+        with _ANSWERS_LOCK:
+            _ANSWERS[key] = (text, err)
+            while len(_ANSWERS) > ANSWER_CACHE_MAX:
+                _ANSWERS.popitem(last=False)
+    return text, err
+
+
+def analyse(img, level1: str, sources: list, art: dict | None, lang: str, prov: Provider,
+            gemini_factory=None, post=None, image_sha256: str | None = None,
+            sources_complete: bool = True) -> tuple[Analysis, list]:
+    """One request to the provider, or its cached answer. -> (Analysis, the documents in citation order). Never raises.
+    With the template provider, or when the model fails, Level 2 is the sources' facts and there is no Level 3.
+    image_sha256: the uploaded file's hash (the app passes it); else the hash of the JPEG sent.
+    sources_complete: False when a source lookup failed; the answer is then not cached (asked again next time)."""
+    prompt, docs = build_prompt(level1, sources, art, lang)
+    fallback = Analysis(level2=template_level2(sources), template=True, unconfirmed=art is None, provider=prov.name)
+    if prov.name == "template":
+        return fallback, docs
+    image = jpeg_bytes(img)
+    _LAST_ERROR.detail = ""
+    text, err = _ask_cached(prov, image, image_sha256 or hashlib.sha256(image).hexdigest(), prompt, gemini_factory, post,
+                            store=sources_complete)
+    if not text.strip():
+        fallback.error = err or "empty"
+        fallback.detail = getattr(_LAST_ERROR, "detail", "") if err else ""
+        return fallback, docs
+    l2, l3 = split_levels(text, len(docs))
+    check_segments(l2, docs); check_segments(l3, docs)
+    if art is None:  # unmatched: hypotheses only, never a Level 3 draft
+        l3 = []
+    return Analysis(level2=l2, level3=l3, unconfirmed=art is None, provider=prov.name, error=err), docs

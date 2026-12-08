@@ -39,7 +39,7 @@ UPLOAD_MAX_BYTES = 10 * 1024 * 1024   # 10 MB
 UPLOAD_MAX_PIXELS = 50_000_000        # decoded size guard (a 10 MB PNG can expand to gigabytes)
 DRAFT = 512                           # as artfae_balance.extract_features.load_image: im.draft("RGB", (512, 512))
 
-APP_VERSION = "1.3.0"                 # shown beside every result and written into the JSON record
+APP_VERSION = "1.4.0"                 # shown beside every result and written into the JSON record
 # The result card reports a dispersed distribution instead of a single top emotion when the two highest predicted
 # proportions are within this many percentage points (0.05 = 5 points), compared on the unrounded values.
 DISPERSED_MAX_GAP = 0.05
