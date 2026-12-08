@@ -73,6 +73,23 @@ print("CAPTION", any(c.value == "Pulled constant" for c in at.caption))
 """
 
 
+UPGRADE = r"""
+import sys
+from pathlib import Path
+from streamlit.testing.v1 import AppTest
+root = Path(sys.argv[1])
+# a running process whose app modules were imported without the stamping hook (the previous entry point), as on Cloud
+at = AppTest.from_file(str(root / "app" / "streamlit_app.py"), default_timeout=120); at.run()
+assert not at.exception, at.exception
+i = root / "app" / "iconography.py"; i.write_text(i.read_text(encoding="utf-8") + '\nZZ_PULLED = "Pulled constant"\n')
+a = root / "app" / "streamlit_app.py"; a.write_text(a.read_text(encoding="utf-8") + "\nst.caption(icon.ZZ_PULLED)\n")
+at = AppTest.from_file(str(root / "streamlit_cloud" / "streamlit_app.py"), default_timeout=120); at.run()
+excs = [str(e.message) for e in at.exception]
+print("EXC", excs)
+print("CAPTION", any(c.value == "Pulled constant" for c in at.caption))
+"""
+
+
 @pytest.fixture
 def app_copy(tmp_path):
     for d in ("app", "streamlit_cloud", "artfae_balance"):
@@ -116,3 +133,11 @@ def test_cloud_entry_reloads_a_module_pulled_during_the_run_that_imported_it(app
 def test_control_without_the_entry_point_keeps_the_stale_iconography(app_copy):
     lines, _ = run(app_copy, "app/streamlit_app.py", MIDRUN)
     assert "ZZ_PULLED" in lines["EXC"] and lines["CAPTION"] == "False", lines
+
+
+def test_new_entry_point_reloads_modules_an_older_one_imported(app_copy):
+    """The fix reaching a Cloud process that already holds a stale iconography (its old stamps match the new file):
+    the first run of this entry point in that process imports the app's modules again."""
+    lines, err = run(app_copy, "", UPGRADE)
+    assert lines["EXC"] == "[]" and lines["CAPTION"] == "True", (lines, err[-2000:])
+    assert "reloaded app modules after a file change (" in err and "iconography" in err

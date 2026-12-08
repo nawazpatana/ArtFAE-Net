@@ -58,18 +58,7 @@ def drop_stale_modules() -> list:
         if name in stamps and stamps[name] != now:
             changed.append(name)
     if changed:
-        for name in OWN_MODULES:
-            if _own(name) is not None:
-                del sys.modules[name]
-        stamps.clear()
-        try:
-            import streamlit as st
-            st.cache_data.clear()
-            st.cache_resource.clear()
-        except Exception:  # noqa: BLE001  (never block the app on cache clearing)
-            pass
-        print(f"artfae cloud entry: reloaded app modules after a file change ({', '.join(changed)})",
-              file=sys.stderr, flush=True)
+        _drop_all(changed)
     return changed
 
 
@@ -92,10 +81,35 @@ class _StampOnImport(importlib.abc.MetaPathFinder):
         return None  # the normal finders import it
 
 
-def install_import_stamps():
-    """Put the stamping hook first in sys.meta_path, once per process (it survives Streamlit's reruns)."""
-    if not any(type(f).__name__ == "_StampOnImport" for f in sys.meta_path):
-        sys.meta_path.insert(0, _StampOnImport())
+def install_import_stamps() -> bool:
+    """Put the stamping hook first in sys.meta_path, once per process (it survives Streamlit's reruns).
+
+    If the app's modules are already loaded when the hook is first installed, a previous version of this entry point
+    imported them and its stamps can't be trusted (a running Cloud process updated by a pull): they are dropped once,
+    so the app imports them again under the hook. Returns True if it dropped them."""
+    if any(type(f).__name__ == "_StampOnImport" for f in sys.meta_path):
+        return False
+    sys.meta_path.insert(0, _StampOnImport())
+    loaded = [name for name in OWN_MODULES if _own(name) is not None]
+    if not loaded:
+        return False
+    _drop_all(loaded)
+    return True
+
+
+def _drop_all(names):
+    for name in OWN_MODULES:
+        if _own(name) is not None:
+            del sys.modules[name]
+    _stamps().clear()
+    try:
+        import streamlit as st
+        st.cache_data.clear()
+        st.cache_resource.clear()
+    except Exception:  # noqa: BLE001  (never block the app on cache clearing)
+        pass
+    print(f"artfae cloud entry: reloaded app modules after a file change ({', '.join(names)})",
+          file=sys.stderr, flush=True)
 
 
 def record_stamps():
