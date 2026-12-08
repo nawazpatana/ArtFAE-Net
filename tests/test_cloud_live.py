@@ -243,3 +243,48 @@ def test_example_and_upload_replace_each_other(live_app, lang):
     assert f'af-showing">{escape(i18n.t(lang, "showing_upload", name="second.png"))}<' in html
     assert 'class="af-selected"' not in html  # no gallery card carries the "Showing" badge any more
 
+
+
+ENTRY_UPLOAD = r"""
+import io, os, pickle, re, sys
+from html import unescape
+from pathlib import Path
+os.environ.pop("APP_MODE", None)       # the entry point's own default: cloud_live
+os.environ.pop("ICON_SOURCES", None)   # the app's default: sources on
+import requests
+sent = []
+def guard(self, method, url, *a, **k):  # the upload's lookup must not leave the machine (cloud_live: no index)
+    sent.append(url); raise AssertionError(f"real network request: {url}")
+requests.Session.request = guard
+from streamlit.testing.v1 import AppTest
+root, up = Path(sys.argv[1]), pickle.load(sys.stdin.buffer)
+at = AppTest.from_file(str(root / "streamlit_cloud" / "streamlit_app.py"), default_timeout=600); at.run()
+assert not at.exception, at.exception
+for lang in ("en", "zh"):
+    if lang == "zh":
+        at.radio(key="lang").set_value("zh").run()
+    at.file_uploader(key="upload").set_value(("photo.jpg", up, "image/jpeg")).run()
+    assert not at.exception and not at.error, (at.exception, [e.value for e in at.error])
+    import iconography
+    assert Path(iconography.__file__).resolve().parent == root / "app", iconography.__file__
+    html = " ".join(m.value for m in at.markdown)
+    items = re.findall(r'<ul class="af-subjects">(.*?)</ul>', html, re.S)
+    assert items, "no possible subjects for the upload"
+    n = len(re.findall(r"<li>", items[0]))
+    assert 1 <= n <= 3, n
+    rank = re.search(r'<p class="af-subj-rank".*?</p>', html, re.S).group(0)
+    assert "0.04" in unescape(rank), rank
+    assert "query.wikidata.org/embed.html#" in items[0] and "iconclass.org" not in items[0]
+    print("LANG", lang, n)
+assert sent == [], sent
+print("entry upload ok")
+"""
+
+
+def test_cloud_entry_point_on_an_upload_shows_possible_subjects():
+    """What Streamlit Cloud runs: streamlit_cloud/streamlit_app.py, an upload, EN and zh-TW, with Level 2 sources on
+    (the default). The possible subjects (from app/iconography.py, with the 0.04 filter and the examples links)
+    render without an exception, and nothing is sent over the network."""
+    out = run_script(ENTRY_UPLOAD.replace("sys.argv[1]", repr(str(ROOT))), payload=upload_bytes("JPEG", 1))
+    assert out.returncode == 0 and out.stdout.strip().endswith("entry upload ok"), (out.stdout[-2000:],
+                                                                                   out.stderr[-4000:])

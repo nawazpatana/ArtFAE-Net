@@ -1,7 +1,9 @@
 """The cloud entry point reloads the app's own modules after their files change (a git pull on Streamlit Cloud
-updates files in a running process). Simulated in a copy of the app: run once, add a key to i18n.py and use it in
-streamlit_app.py, run again in the same process. Through streamlit_cloud/streamlit_app.py the new key works; through
-app/streamlit_app.py directly (control) the stale i18n module raises the KeyError seen on Cloud.
+updates files in a running process), also when the pull lands during the run that imported them. Simulated in a copy
+of the app: run once, add a key to i18n.py and use it in streamlit_app.py, run again in the same process. Through
+streamlit_cloud/streamlit_app.py the new key works; through app/streamlit_app.py directly (control) the stale i18n
+module raises the KeyError seen on Cloud. MIDRUN does the same with a constant added to iconography.py during the
+first run (the SUBJECT_WITHIN AttributeError seen on Cloud).
 
 Runs without torch (gallery mode).   pytest tests/test_cloud_entry_reload.py -v
 """
@@ -43,6 +45,34 @@ print("CAPTION", any(c.value == "Pulled text" for c in at.caption))
 """
 
 
+MIDRUN = r"""
+import sys
+from pathlib import Path
+from streamlit.testing.v1 import AppTest
+root, entry = Path(sys.argv[1]), sys.argv[2]
+a = root / "app" / "streamlit_app.py"; page = a.read_text(encoding="utf-8")
+# the "git pull" lands while the first run is still going, after iconography was imported: a new constant in
+# iconography.py and the page that uses it (as with SUBJECT_WITHIN on Cloud)
+pull = (
+    "\nimport pathlib as _pl\n_once = _pl.Path(__file__).with_name('_pull_once')\n"
+    "if _once.exists():\n    _once.unlink()\n"
+    "    _i = _pl.Path(__file__).with_name('iconography.py')\n"
+    "    _i.write_text(_i.read_text(encoding='utf-8') + '\\nZZ_PULLED = \"Pulled constant\"\\n', encoding='utf-8')\n"
+    "    _p = _pl.Path(__file__)\n"
+    "    _p.write_text(_p.read_text(encoding='utf-8') + '\\nst.caption(icon.ZZ_PULLED)\\n', encoding='utf-8')\n")
+a.write_text(page + pull, encoding="utf-8")
+(root / "app" / "_pull_once").write_text("")
+at = AppTest.from_file(str(root / entry), default_timeout=120)
+at.run()
+assert not at.exception, at.exception
+assert not (root / "app" / "_pull_once").exists() and "ZZ_PULLED" in (root / "app" / "iconography.py").read_text()
+at.run()
+excs = [str(e.message) for e in at.exception]
+print("EXC", excs)
+print("CAPTION", any(c.value == "Pulled constant" for c in at.caption))
+"""
+
+
 @pytest.fixture
 def app_copy(tmp_path):
     for d in ("app", "streamlit_cloud", "artfae_balance"):
@@ -54,9 +84,9 @@ def app_copy(tmp_path):
     return tmp_path
 
 
-def run(root, entry):
+def run(root, entry, scenario=SCENARIO):
     env = {**os.environ, "APP_MODE": "gallery"}
-    out = subprocess.run([sys.executable, "-c", SCENARIO, str(root), entry], cwd=root, env=env, capture_output=True,
+    out = subprocess.run([sys.executable, "-c", scenario, str(root), entry], cwd=root, env=env, capture_output=True,
                          text=True, timeout=300)
     assert out.returncode == 0, out.stderr[-3000:]
     lines = dict(l.split(" ", 1) for l in out.stdout.splitlines() if l.startswith(("EXC", "CAPTION")))
@@ -72,3 +102,17 @@ def test_cloud_entry_reloads_changed_app_modules(app_copy):
 def test_control_without_the_entry_point_shows_the_stale_module_keyerror(app_copy):
     lines, _ = run(app_copy, "app/streamlit_app.py")
     assert "zz_pulled_key" in lines["EXC"] and lines["CAPTION"] == "False", lines
+
+
+def test_cloud_entry_reloads_a_module_pulled_during_the_run_that_imported_it(app_copy):
+    """The Cloud crash "module 'iconography' has no attribute 'SUBJECT_WITHIN'": the pull changed iconography.py
+    after the run had imported it, and the stamp taken after the run matched the new file. Stamped at import, the
+    next run sees the change and imports the new module."""
+    lines, err = run(app_copy, "streamlit_cloud/streamlit_app.py", MIDRUN)
+    assert lines["EXC"] == "[]" and lines["CAPTION"] == "True", (lines, err[-2000:])
+    assert "reloaded app modules after a file change (iconography)" in err
+
+
+def test_control_without_the_entry_point_keeps_the_stale_iconography(app_copy):
+    lines, _ = run(app_copy, "app/streamlit_app.py", MIDRUN)
+    assert "ZZ_PULLED" in lines["EXC"] and lines["CAPTION"] == "False", lines

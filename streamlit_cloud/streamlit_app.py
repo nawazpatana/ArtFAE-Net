@@ -14,7 +14,13 @@ in app/ would stay the old versions in sys.modules while app/streamlit_app.py (r
 new, e.g. a new page asking an old i18n for a new key (KeyError). So before every run, if any of those modules'
 files changed since they were imported, all of them are dropped together (they import each other) and Streamlit's
 caches are cleared (cached results and the engine may come from the old code); the app then imports the new set.
+
+Each file's stamp is taken by an import hook just before Python reads the file, not after the run: a pull that lands
+while a run is still going (an upload takes seconds) would otherwise record the new file's stamp for the old module,
+which then never reloads (seen on Cloud as AttributeError: module 'iconography' has no attribute 'SUBJECT_WITHIN').
 """
+import importlib.abc
+import importlib.machinery
 import os
 import runpy
 import sys
@@ -39,7 +45,7 @@ def _own(name):
 
 def drop_stale_modules() -> list:
     """Remove the app's own modules from sys.modules if any of their files changed; returns the changed names."""
-    stamps = sys.modules.setdefault(_STATE, types.ModuleType(_STATE)).__dict__.setdefault("stamps", {})
+    stamps = _stamps()
     changed = []
     for name in OWN_MODULES:
         mod = _own(name)
@@ -67,8 +73,34 @@ def drop_stale_modules() -> list:
     return changed
 
 
+def _stamps() -> dict:
+    return sys.modules.setdefault(_STATE, types.ModuleType(_STATE)).__dict__.setdefault("stamps", {})
+
+
+class _StampOnImport(importlib.abc.MetaPathFinder):
+    """Records an own module's file stamp when it is found, i.e. before its file is read; finds nothing itself."""
+
+    def find_spec(self, name, path=None, target=None):
+        if name not in OWN_MODULES:
+            return None
+        spec = importlib.machinery.PathFinder.find_spec(name, path)
+        if spec is not None and spec.origin and Path(spec.origin).resolve().parent == APP_DIR:
+            try:
+                _stamps()[name] = _stamp(Path(spec.origin))
+            except OSError:
+                pass
+        return None  # the normal finders import it
+
+
+def install_import_stamps():
+    """Put the stamping hook first in sys.meta_path, once per process (it survives Streamlit's reruns)."""
+    if not any(type(f).__name__ == "_StampOnImport" for f in sys.meta_path):
+        sys.meta_path.insert(0, _StampOnImport())
+
+
 def record_stamps():
-    stamps = sys.modules.setdefault(_STATE, types.ModuleType(_STATE)).__dict__.setdefault("stamps", {})
+    """Fallback for an own module imported before the hook existed (none in practice)."""
+    stamps = _stamps()
     for name in OWN_MODULES:
         mod = _own(name)
         if mod is not None and name not in stamps:
@@ -79,6 +111,7 @@ def record_stamps():
 
 
 os.environ.setdefault("APP_MODE", "cloud_live")
+install_import_stamps()
 drop_stale_modules()
 try:
     runpy.run_path(str(APP_DIR / "streamlit_app.py"), run_name="__main__")

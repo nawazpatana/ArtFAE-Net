@@ -205,16 +205,17 @@ def subjects_html(subs, heading: bool = True) -> str:
         label = sub[L if L in ("en", "zh") else "en"]
         link = (f' · <a href="{ui.esc(icon.examples_url(sub["wikidata"], L))}" target="_blank" rel="noopener" '
                 f'title="{ui.esc(tr("icon_subj_examples_x", label=label))}">{ui.esc(tr("icon_subj_examples"))}</a>'
-                ) if sub.get("wikidata") else ""
+                ) if sub.get("wikidata") and hasattr(icon, "examples_url") else ""
         return (f'<li>{ui.esc(tr("icon_subj_item", rank=rank, label=label))} · '
                 f'<span class="af-subj-code" title="{ui.esc(sub["iconclass"])}">Iconclass {ui.esc(sub["notation"])}</span>'
                 f'{link} · {ui.esc(tr("icon_subj_score", score=f"{sim:.2f}"))}</li>')
     items = "".join(item(rank, sub, sim) for rank, (sub, sim) in enumerate(subs, 1))
     n = len(icon_subjects().rows)
+    within = getattr(icon, "SUBJECT_WITHIN", 0.04)  # an old module still in memory must not crash the page
     head = f'<div class="af-section">{ui.esc(tr("icon_subj_h"))}</div>' if heading else ""
     return (head + f'<ul class="af-subjects">{items}</ul>'
             f'<p class="af-subj-rank" style="margin:.1rem 0">'
-            f'{ui.esc(tr("icon_subj_rank", n=n, d=f"{icon.SUBJECT_WITHIN:.2f}"))}</p>'
+            f'{ui.esc(tr("icon_subj_rank", n=n, d=f"{within:.2f}"))}</p>'
             f'<p class="af-muted" style="margin:.1rem 0 .4rem 0">{ui.esc(tr("icon_subj_x", n=n))}</p>')
 
 
