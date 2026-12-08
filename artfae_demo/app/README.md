@@ -1,7 +1,7 @@
 > **WARNING: Do NOT extract this bundle inside the ArtFAE-Net repository; it would overwrite tracked files
 > with this snapshot. Extract it in a separate folder.**
 
-Built from commit f9cdd56 on 2026-12-08.
+Built from commit 67760e9 on 2026-12-08.
 
 # ArtFAE-Net demo (English / 繁體中文)
 
@@ -181,9 +181,12 @@ artfae_demo/.venv/bin/python -m pytest -c pytest-demo.ini
 /workspace/.venv/bin/python -m unittest discover -s tests
 ```
 
-`pytest-demo.ini` lists the nine app test modules (`testpaths`), so pytest never collects the research tests, which
-would fail there for lack of scikit-learn. In the research environment the nine pytest modules show as import
-errors (it has no pytest); that is expected. `tests/test_cloud_live.py` (HEIC uploads, peak memory) and
+`pytest-demo.ini` lists the ten app test modules (`testpaths`), so pytest never collects the research tests, which
+would fail there for lack of scikit-learn. In the research environment the ten pytest modules show as import
+errors (it has no pytest); that is expected. `tests/test_cloud_assets.py` guards the deployment: Streamlit Cloud
+deploys this repository (main file `streamlit_cloud/streamlit_app.py`, which runs `app/`; `artfae_demo/` is not
+used there), so every file under `app/assets/` must be tracked by git, except the local-only artwork index, and so
+must every file under `app/` that the app opens in gallery mode; `secrets.toml` must never be tracked. `tests/test_cloud_live.py` (HEIC uploads, peak memory) and
 `tests/test_cards_browser.py` (Playwright; skipped without it) are also run in the Streamlit Cloud test environment,
 which has pillow-heif and Playwright.
 
