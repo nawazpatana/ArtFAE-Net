@@ -1432,3 +1432,10 @@ def test_api_key_files_are_never_committed_or_bundled():
         assert subprocess.run(["git", "check-ignore", "-q", p], cwd=ROOT).returncode == 0, p
     pkg = (APP / "package.sh").read_text(encoding="utf-8")
     assert 'find "$STAGE" -name secrets.toml -delete' in pkg and 'rm -f "$STAGE/app/assets/wikiart_index.npz"' in pkg
+    # the deletion must come after every copy into the bundle (it once ran before app/.streamlit was copied)
+    lines = pkg.splitlines()
+    delete = next(i for i, l in enumerate(lines) if 'find "$STAGE" -name secrets.toml -delete' in l)
+    copies = [i for i, l in enumerate(lines) if re.match(r"\s*(cp|tar -x|rsync)\b", l) and "$STAGE" in l]
+    assert copies and max(copies) < delete, (max(copies), delete)
+    tar = next(i for i, l in enumerate(lines) if l.startswith("tar -C"))
+    assert delete < tar
