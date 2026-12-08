@@ -280,6 +280,15 @@ def _norm(s: str) -> str:
     return re.sub(r"^(the|a|an) ", "", re.sub(r"[^a-z0-9 ]", "", s.lower()).strip())
 
 
+_TITLE_STOP = {"the", "a", "an", "of", "in", "on", "at", "with", "and", "to", "for", "by", "from"}
+
+
+def _title_words(s: str) -> frozenset:
+    """A title's content words in any order: "Arrest of Christ" and "Christ's Arrest" -> {arrest, christ}."""
+    s = re.sub(r"['’]s\b", "", s.lower())
+    return frozenset(w for w in re.findall(r"[a-z0-9]+", s) if w not in _TITLE_STOP)
+
+
 def _sparql(query: str, get) -> list:
     return get(WIKIDATA_SPARQL, {"query": query, "format": "json"})["results"]["bindings"]
 
@@ -295,7 +304,9 @@ def _qid(uri: str) -> str:
 def wikidata_link(art: dict, get) -> tuple[str | None, str | None]:
     """(artwork QID, artist QID). The artwork by its WikiArt ID (P6002) when Wikidata has it, else among the artist's
     works (creator P170 = the artist's WikiArt ID) the one whose English label equals the title; when the slug gives a
-    year, the work whose inception year is nearest to it (within YEAR_TOLERANCE, and unique). Ambiguous = no artwork."""
+    year, the work whose inception year is nearest to it (within YEAR_TOLERANCE, and unique). Only if no label equals
+    the title: the one work whose label has the same content words in another order (_title_words, at least two words)
+    and the same inception year ("Arrest of Christ", 1538 = "Christ's Arrest", 1538). Ambiguous = no artwork."""
     a, t = slugs(art["artwork_id"])
     t = _DUP_SUFFIX.sub("", t)  # "(n)": WikiArt's slug is unknown, so the direct lookup would never match
     rows = _sparql(f'SELECT ?i WHERE {{ ?i wdt:P6002 "{a}/{t}" }} LIMIT 2', get) if t == slugs(art["artwork_id"])[1] else []
@@ -314,6 +325,11 @@ def wikidata_link(art: dict, get) -> tuple[str | None, str | None]:
     if not art.get("year"):
         return (next(iter(years)) if len(years) == 1 else None), artist
     y0 = int(art["year"])
+    words = _title_words(art["title"])
+    if not years and len(words) >= 2:  # no exact title: same words in another order, same year, one work only
+        same = {_qid(_val(b, "i")) for b in rows if _val(b, "l") and _val(b, "y") == str(y0)
+                and _title_words(_val(b, "l")) == words}
+        return (same.pop() if len(same) == 1 else None), artist
     dist = {q: min(abs(y - y0) for y in ys) for q, ys in years.items() if ys}
     near = {q: d for q, d in dist.items() if d <= YEAR_TOLERANCE}
     best = [q for q, d in near.items() if d == min(near.values())] if near else []

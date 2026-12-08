@@ -205,6 +205,7 @@ def subjects_html(subs) -> str:
         f'{ui.esc(tr("icon_subj_score", score=f"{score * 100:.0f}%"))}</li>' for sub, score in subs)
     n = len(icon_subjects().rows)
     return (f'<div class="af-section">{ui.esc(tr("icon_subj_h"))}</div><ul class="af-subjects">{items}</ul>'
+            f'<p class="af-subj-rank" style="margin:.1rem 0">{ui.esc(tr("icon_subj_rank", n=n))}</p>'
             f'<p class="af-muted" style="margin:.1rem 0 .4rem 0">{ui.esc(tr("icon_subj_x", n=n))}</p>')
 
 

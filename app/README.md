@@ -255,8 +255,8 @@ Most of the 13 index pairs at or above 0.99 are one work filed twice in WikiArt 
 curated list of 46 Iconclass subjects (`app/assets/iconclass_subjects.json`: notation, English and Traditional
 Chinese label, subject group, the phrase CLIP is shown, and Iconclass's own definition; built and checked against
 iconclass.org by `app/build_iconclass_subjects.py`, which also writes `iconclass_subjects.npz`, about 150 KB, in
-git). The three closest are shown as "Possible subject (not verified)" with their score and a link to Iconclass.
-The score is the softmax of CLIP's scaled similarities over the whole list: it compares the subject with the
+git). The three closest are shown as "Possible subject (not verified)" with their score and a link to Iconclass,
+above the line "The score only ranks the 46 listed subjects; it is not a probability." The score is the softmax of CLIP's scaled similarities over the whole list: it compares the subject with the
 other 45, it is not the probability that the subject is present, and a subject outside the list cannot be
 suggested. The text embeddings are precomputed (three prompt templates averaged), so this needs no text encoder at
 run time and works in every mode with live inference, `cloud_live` included. Check on 2026-12-08, on up to 60 index
@@ -276,7 +276,12 @@ ID P6002, else by the artist's work with the same English title and year), Iconc
 recorded notation (iconclass.org, at most 5), the English Wikipedia summaries of the
 artwork and the artist, and the Met, Art Institute of Chicago or Cleveland Museum of Art open-access record when
 Wikidata links one. A title shared by several of the artist's works is resolved by the inception year nearest to
-the WikiArt year (within 5 years, and only if one work is nearest). Wikidata queries get 20 s and one retry (the
+the WikiArt year (within 5 years, and only if one work is nearest). Only when no English label equals the title,
+a work whose label has the same content words in another order (at least two; "the", "of", "'s" and the like
+ignored) and exactly the WikiArt year is accepted, if it is the only one: this links the Cranach example
+("Arrest of Christ", 1538) to Wikidata's "Christ's Arrest", 1538 (Q27981564, Kunsthistorisches Museum, GG 860;
+its Wikidata image matches the gallery image at CLIP similarity 0.951) and changes none of the other 11 examples.
+Wikidata queries get 20 s and one retry (the
 first query often takes 5-10 s); other sources 8 s. Complete lookups are cached in memory per artwork (at most 256);
 a lookup with a failed source is not cached (the page says which sources were unavailable).
 

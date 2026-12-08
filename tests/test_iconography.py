@@ -819,6 +819,42 @@ def test_same_title_works_resolved_by_artist_and_nearest_year(years, year, want)
     assert artist == "Q5827" and qid == want
 
 
+CRANACH = {"artwork_id": "Northern_Renaissance/lucas-cranach-the-elder_arrest-of-christ-1538",
+           "artist": "Lucas Cranach the Elder", "title": "Arrest of Christ", "year": "1538", "style": "Northern Renaissance"}
+
+
+def _cranach(works):
+    """Wikidata rows: the artist Q191748 and his works [(QID, English label, year)]."""
+    def get(url, params=None):
+        q = (params or {}).get("query", "")
+        if 'P6002 "lucas-cranach-the-elder/' in q:
+            return {"results": {"bindings": []}}
+        return {"results": {"bindings": [
+            {"c": {"value": "http://www.wikidata.org/entity/Q191748"}, "i": {"value": f"http://www.wikidata.org/entity/{i}"},
+             "l": {"value": label}, "y": {"value": str(y)}} for i, label, y in works]}}
+    return get
+
+
+@pytest.mark.parametrize("works, want", [
+    # the real case (Kunsthistorisches Museum GG 860): the same words in another order, the same year
+    ([("Q27981564", "Christ's Arrest", 1538), ("Q116962113", "The Betrayal and Capture of Christ", 1515)], "Q27981564"),
+    ([("Q1", "Christ’s Arrest", 1538)], "Q1"),                         # typographic apostrophe
+    ([("Q1", "Christ's Arrest", 1537)], None),                         # another year: not the same work
+    ([("Q1", "Christ's Arrest", 1538), ("Q2", "The Arrest of Christ", 1538)], "Q2"),  # an exact title wins
+    ([("Q1", "Christ's Arrest", 1538), ("Q2", "Arrest: Christ", 1538)], None),  # two candidates: ambiguous
+    ([("Q1", "Arrest of Christ and Peter", 1538)], None),              # extra words: not the same title
+])
+def test_title_in_another_word_order_matches_only_with_the_same_year(works, want):
+    qid, artist = icon.wikidata_link(CRANACH, _cranach(works))
+    assert artist == "Q191748" and qid == want
+
+
+def test_one_word_titles_never_use_the_word_order_fallback():
+    art = dict(CRANACH, title="Portrait", artwork_id="X/lucas-cranach-the-elder_portrait-1538")
+    assert icon.wikidata_link(art, _cranach([("Q1", "Portrait of a Man", 1538)]))[0] is None
+    assert icon._title_words("Portrait") == frozenset({"portrait"})
+
+
 # ---- Gemini thinking level
 def test_gemini_uses_thinking_level_low_and_retries_without_it_if_rejected(gemini, monkeypatch):
     icon.analyse(IMG, "L1", [], ART, "en", GEMINI)
@@ -1355,6 +1391,9 @@ def _full_mode_upload_checks(AppTest, sent, monkeypatch):
     assert len(items) == 3, items
     assert escape(i18n.t("en", "icon_subj_h")) in html and escape(i18n.t("en", "icon_q_h")) in html
     assert escape(i18n.t("en", "icon_q_basis_subject", label=items[0][0])) in html
+    n = len(SUBJECTS.rows)
+    assert f'<p class="af-subj-rank" style="margin:.1rem 0">{escape(i18n.t("en", "icon_subj_rank", n=n))}</p>' in html
+    assert i18n.t("en", "icon_subj_rank", n=n) == "The score only ranks the 46 listed subjects; it is not a probability."
     assert "Historical persons (portraits)" in [i[0] for i in items]  # a portrait
     noise = Image.fromarray(np.random.default_rng(0).integers(0, 255, (300, 400, 3), dtype=np.uint8))
     b = io.BytesIO(); noise.save(b, "PNG")
@@ -1381,6 +1420,7 @@ def _full_mode_upload_checks(AppTest, sent, monkeypatch):
     assert len(zh) == 3 and all(re.search(r"[\u4e00-\u9fff]", label) for label, _ in zh), zh
     assert escape(i18n.t("zh", "icon_l2_similar_x", k=3)) in html and html.count("相似作品 ") == 3
     assert escape(i18n.t("zh", "icon_q_h")) in html and escape(i18n.t("zh", "icon_subj_h")) in html
+    assert escape(i18n.t("zh", "icon_subj_rank", n=len(SUBJECTS.rows))) in html and "並不是機率" in html
 
 
 
