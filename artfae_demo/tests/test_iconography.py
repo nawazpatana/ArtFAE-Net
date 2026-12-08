@@ -1098,6 +1098,26 @@ def test_subject_groups_of_the_list_agree_with_the_notation_rules():
         assert icon.subject_group(r["notation"]) == r["group"], r
 
 
+def test_source_lookup_is_on_by_default_and_can_be_switched_off(monkeypatch):
+    monkeypatch.delenv("ICON_SOURCES")
+    assert icon.sources_enabled() and icon.sources_enabled({}) and icon.sources_enabled({"ICON_SOURCES": "on"})
+    assert not icon.sources_enabled({"ICON_SOURCES": "off"})
+    for v, on in (("", True), ("1", True), ("yes", True), ("0", False), ("false", False), ("No", False), ("OFF", False)):
+        monkeypatch.setenv("ICON_SOURCES", v)
+        assert icon.sources_enabled() is on, v
+
+
+@pytest.mark.parametrize("lang", LANGS)
+def test_source_lookup_switched_off_looks_nothing_up(gallery_app, monkeypatch, lang):
+    calls = []
+    monkeypatch.setattr(icon, "http_get", lambda *a, **k: calls.append(a) or {})
+    monkeypatch.setenv("ICON_SOURCES", "off")
+    at = open_example(gallery_app, lang)
+    html = html_of(at)
+    assert calls == [] and ai_box(at) == [] and escape(i18n.t(lang, "icon_l2_src_h")) not in html
+    assert escape(i18n.t(lang, "icon_q_portrait_1")) in html  # Level 3 still there
+
+
 def test_llm_flag_is_off_by_default_and_needs_a_true_value(monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "k")
     for v in ("", "0", "false", "no", "off", "maybe"):
@@ -1133,13 +1153,17 @@ def open_example(at, lang, i=EX):
     return at
 
 
+def provider_name(prov):
+    return f"Google Gemini, {icon.GEMINI_MODEL}" if prov == "gemini" else f"Ollama, {icon.OLLAMA_MODEL}"
+
+
 def ai_box(at):
     return [c for c in at.checkbox if c.key and c.key.startswith("icon_ai_")]
 
 
 @pytest.mark.parametrize("lang", LANGS)
 @pytest.mark.parametrize("prov", ["gemini", "ollama", "template"])
-def test_opt_in_off_by_default_and_no_network(gallery_app, gemini, monkeypatch, lang, prov):
+def test_model_opt_in_off_by_default_and_no_network(gallery_app, gemini, monkeypatch, lang, prov):
     calls = []
     monkeypatch.setattr(icon, "http_get", lambda *a, **k: calls.append(a) or {})
     monkeypatch.setattr(icon, "http_post", lambda *a, **k: calls.append(a) or {})
@@ -1149,17 +1173,18 @@ def test_opt_in_off_by_default_and_no_network(gallery_app, gemini, monkeypatch, 
     elif prov == "ollama":
         monkeypatch.setenv("ICON_LLM_PROVIDER", "ollama")
         monkeypatch.setenv("ICON_LLM_ENABLED", "1")
-    at = open_example(gallery_app, lang)
+    at = open_example(gallery_app, lang)  # ICON_SOURCES off (tests/conftest.py): the lookup's own tests turn it on
     box = ai_box(at)
-    want_label = {"gemini": i18n.t(lang, "icon_ai_opt_in", provider=f"Google Gemini, {icon.GEMINI_MODEL}"),
-                  "ollama": i18n.t(lang, "icon_ai_opt_in", provider=f"Ollama, {icon.OLLAMA_MODEL}"),
-                  "template": i18n.t(lang, "icon_ai_opt_in_template")}[prov]
-    assert len(box) == 1 and box[0].value is False and box[0].label == want_label
-    note = {"gemini": i18n.t(lang, "icon_ai_x_gemini", model=icon.GEMINI_MODEL),
-            "ollama": i18n.t(lang, "icon_ai_x_ollama", url=icon.OLLAMA_URL, model=icon.OLLAMA_MODEL),
-            "template": i18n.t(lang, "icon_ai_x_template")}[prov]
     html = html_of(at)
-    assert escape(note) in html and escape(i18n.t(lang, "icon_l2_note")) in html
+    if prov == "template":  # the default: no tickbox at all
+        assert box == [] and escape(i18n.t(lang, "icon_ai_x_template")) not in html
+    else:
+        want_label = i18n.t(lang, "icon_ai_opt_in", provider=provider_name(prov))
+        assert len(box) == 1 and box[0].value is False and box[0].label == want_label
+        note = {"gemini": i18n.t(lang, "icon_ai_x_gemini", model=icon.GEMINI_MODEL),
+                "ollama": i18n.t(lang, "icon_ai_x_ollama", url=icon.OLLAMA_URL, model=icon.OLLAMA_MODEL)}[prov]
+        assert escape(note) in html
+    assert escape(i18n.t(lang, "icon_l2_note")) in html
     assert calls == [] and gemini.requests == [] and gemini.clients == []
     assert at.text_area[0].label == i18n.t(lang, "icon_l3_box")  # the participant's own box is still there
 
@@ -1213,19 +1238,20 @@ def test_page_shows_seen_in_the_image_emotion_note_and_progress(gallery_app, gem
 
 @pytest.mark.parametrize("lang", LANGS)
 def test_template_level2_page_cites_every_sentence_and_shows_guided_questions(gallery_app, gemini, monkeypatch, lang):
-    """The default (ICON_LLM_ENABLED off): even with a Gemini key configured no model is asked; ticking the box looks
-    up the sources and Level 2 is written from them, one cited sentence per fact; Level 3 shows guided questions for
-    the example's genre (portrait) above the participant's own box, and no AI draft."""
+    """The default (ICON_LLM_ENABLED off, ICON_SOURCES on): even with a Gemini key configured no model is asked; the
+    sources are looked up as soon as the example opens, with no tickbox, and Level 2 is written from them, one cited
+    sentence per fact; Level 3 shows guided questions for the example's genre (portrait) above the participant's own
+    box, and no AI draft."""
     monkeypatch.setattr(icon, "http_get", fake_web([]))
     monkeypatch.setenv("GEMINI_API_KEY", "test-key")  # a key alone does not turn the LLM on
+    monkeypatch.delenv("ICON_SOURCES")  # the app's default: on
     at = open_example(gallery_app, lang)
-    html = html_of(at)
-    q1 = escape(i18n.t(lang, "icon_q_portrait_1"))
-    assert q1 in html  # the questions are there before anything is looked up
-    assert escape(i18n.t(lang, "icon_subj_h")) not in html  # possible subjects: uploads only
-    ai_box(at)[0].check().run()
     assert not at.exception, at.exception
     html = html_of(at)
+    q1 = escape(i18n.t(lang, "icon_q_portrait_1"))
+    assert ai_box(at) == []
+    assert escape(i18n.t(lang, "icon_subj_h")) not in html  # possible subjects: uploads only
+    assert escape(i18n.t(lang, "icon_ai_x_template")) in html  # what is looked up, and that the image is not sent
     assert gemini.requests == [] and gemini.clients == []
     assert escape(i18n.t(lang, "icon_l2_src_h")) in html
     depicts = escape(i18n.t(lang, "icon_s_depicts", v="Paul Alexandre"))
@@ -1337,8 +1363,8 @@ def _full_live_ready():
 
 @pytest.mark.skipif(not _full_live_ready(), reason="needs torch, the cached CLIP checkpoint and the built index")
 def test_full_mode_upload_of_a_resaved_example_is_identified(monkeypatch):
-    """Full mode, live inference: a JPEG re-save of an example (not byte-identical) matches its index entry; with
-    the AI box unticked nothing is sent."""
+    """Full mode, live inference: a JPEG re-save of an example (not byte-identical) matches its index entry; Level 2
+    looks up its sources by default (titles and artists only); the image itself is never sent anywhere."""
     import io
     import requests
     from streamlit.testing.v1 import AppTest
@@ -1352,9 +1378,9 @@ def test_full_mode_upload_of_a_resaved_example_is_identified(monkeypatch):
         if "huggingface.co" in str(url) or "hf.co" in str(url):
             return real(self, method, url, *a, **k)
         sent.append(url)
-        raise AssertionError(f"network request with the AI box unticked: {url}")
+        raise AssertionError(f"real network request: {url}")
     monkeypatch.setattr(requests.Session, "request", guard)
-    monkeypatch.setattr(icon, "http_get", lambda url, params=None: sent.append(url))
+    monkeypatch.delenv("ICON_SOURCES")  # the app's default: on
     st.cache_data.clear(); st.cache_resource.clear()
     # the full engine (GPU when available) must not outlive this test: engine() is cached without a mode key
     try:
@@ -1399,6 +1425,9 @@ def test_unrelated_images_are_not_identified_as_artworks():
 
 
 def _full_mode_upload_checks(AppTest, sent, monkeypatch):
+    looked = []  # the source lookup (faked): what it asks for, never the image
+    monkeypatch.setattr(icon, "http_get", lambda url, params=None: looked.append((url, params)) or
+                        {"results": {"bindings": []}})
     at = AppTest.from_file(str(APP / "streamlit_app.py"), default_timeout=900); at.run()
     import io
     b = io.BytesIO(); Image.open(EXAMPLES[EX]["path"]).convert("RGB").save(b, "JPEG", quality=90)
@@ -1409,7 +1438,10 @@ def _full_mode_upload_checks(AppTest, sent, monkeypatch):
     import re
     m = re.search(r"Identified as: Amedeo Modigliani — Portrait of Paul Alexandre \(1909\) \(similarity ([01]\.\d{3})\)", html)
     assert m and float(m.group(1)) >= icon.DEFAULT_THRESHOLD
-    assert ai_box(at)[0].value is False and sent == []
+    assert ai_box(at) == [] and sent == []  # no tickbox: the lookup runs by default
+    assert looked and all(u == icon.WIKIDATA_SPARQL for u, _ in looked)
+    assert all(len(str(p)) < 2000 for _, p in looked)  # queries, not image data
+    assert escape(i18n.t("en", "icon_ai_x_template")) in html
     assert escape(i18n.t("en", "icon_not_recognised_tip")) not in html
     # identified: the possible subjects (local CLIP zero-shot) sit in a collapsed expander under the Level 2 card,
     # ranked, each with its Iconclass definition page, the login note and the raw CLIP similarity (no percentages)
@@ -1432,6 +1464,7 @@ def _full_mode_upload_checks(AppTest, sent, monkeypatch):
     assert "not a probability" in i18n.t("en", "icon_subj_rank", n=n)
     assert escape(i18n.t("en", "icon_q_h")) in html
     assert "Historical persons (portraits)" in [i[1] for i in items]  # a portrait
+    looked.clear()
     noise = Image.fromarray(np.random.default_rng(0).integers(0, 255, (300, 400, 3), dtype=np.uint8))
     b = io.BytesIO(); noise.save(b, "PNG")
     at.file_uploader(key="upload").set_value(("noise.png", b.getvalue(), "image/png")).run()
@@ -1444,13 +1477,7 @@ def _full_mode_upload_checks(AppTest, sent, monkeypatch):
     level2 = next(m.value for m in at.markdown if escape(i18n.t("en", "icon_l2_h")) in m.value)
     assert escape(i18n.t("en", "icon_subj_h")) in level2 and "1. Possible subject (not verified): " in level2
     assert escape(i18n.t("en", "icon_no_index")) not in html and sent == []
-    # ticked: the sources of the 3 most similar WikiArt works (titles and artists only; the image is never sent)
-    looked = []
-    monkeypatch.setattr(icon, "http_get", lambda url, params=None: looked.append((url, params)) or
-                        {"results": {"bindings": []}})
-    ai_box(at)[0].check().run()
-    assert not at.exception, at.exception
-    html = html_of(at)
+    # and, with no tickbox, the sources of the 3 most similar WikiArt works (titles and artists only)
     assert escape(i18n.t("en", "icon_l2_similar_x", k=3)) in html and html.count("Similar artwork ") == 3
     assert looked and all(u == icon.WIKIDATA_SPARQL for u, _ in looked) and sent == []
     assert all(len(str(p)) < 2000 for _, p in looked)  # queries, not image data

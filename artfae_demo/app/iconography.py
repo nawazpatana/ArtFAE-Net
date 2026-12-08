@@ -691,6 +691,13 @@ def llm_enabled(secrets=None) -> bool:
     return (_setting("ICON_LLM_ENABLED", secrets, "") or "").strip().lower() in ("1", "true", "yes", "on")
 
 
+def sources_enabled(secrets=None) -> bool:
+    """ICON_SOURCES (environment, then Streamlit secrets): on by default, so Level 2 looks up the published sources
+    (titles and artists only; never the image) without a tickbox. "0", "false", "no" or "off" turn the lookup off,
+    for an offline installation; the test suite does so (tests/conftest.py) unless a test is about the lookup."""
+    return (_setting("ICON_SOURCES", secrets, "on") or "").strip().lower() not in ("0", "false", "no", "off")
+
+
 def provider(secrets=None) -> Provider:
     """The template (no model) unless ICON_LLM_ENABLED is on. Then ICON_LLM_PROVIDER: "gemini" (default), "ollama" or
     "none"; Gemini without GEMINI_API_KEY, "none" and any unknown value mean the template."""
