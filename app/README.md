@@ -274,10 +274,12 @@ artworks per subject whose WikiArt title names one of 28 subjects (1,202 works):
 63 % and among the top 3 for 83 %; weakest for "landscape" (top 3: 62 %) and "dance" (65 %), strongest for the
 Annunciation, the Crucifixion, seascapes and portraits (93-100 %).
 
-**Sources and Level 2 (opt-in, off by default).** Nothing in Levels 2 and 3 goes online until the viewer ticks
-the box in the iconological reading; **with the box unticked the app makes no network request at all, and the
-image itself is never sent anywhere**: only artwork titles, artist names and identifiers go into the queries.
-Ticking it looks up the sources of the identified artwork, or, when the image is not identified (and the index is
+**Sources and Level 2 (on by default, no tickbox).** For gallery examples and uploads alike, Level 2 looks up its
+sources as soon as the result is shown. **The image itself is never sent anywhere**: only artwork titles, artist
+names and identifiers go into the queries, and a note under Level 2 says so. `ICON_SOURCES = "off"` (environment,
+else `.streamlit/secrets.toml`) turns the lookup off for an offline installation; the test suite does that in
+`tests/conftest.py` and the lookup's own tests turn it back on with faked answers. The lookup covers the sources of
+the identified artwork, or, when the image is not identified (and the index is
 installed), of its 3 most similar WikiArt works by CLIP image similarity (duplicate entries skipped), which the page
 labels as similar works whose records only suggest what the image might show. The sources: WikiArt metadata
 (from the index), Wikidata (P180 depicts, P921
@@ -351,7 +353,7 @@ actually configured.
 **Gemini free tier.** Under the Gemini API Additional Terms of Service (unpaid services), Google uses submitted
 content and responses to improve its products, human reviewers may read them, and Google asks users not to submit
 sensitive, confidential or personal information; paid (billed Cloud project) use is not used for product
-improvement. The opt-in text says so. For images that must not leave the computer, use Ollama.
+improvement. The opt-in text (shown only with `ICON_LLM_ENABLED`) says so. For images that must not leave the computer, use Ollama.
 
 **WikiArt links.** The index stores no WikiArt URL; the ArtEmis ID is WikiArt's artist slug and image file name,
 which is the artwork's page address for 20 of 20 random index entries. File names ending in `(n)` (1,693 entries,
@@ -365,6 +367,7 @@ rejected key.
 Configure in `.streamlit/secrets.toml` (gitignored and never bundled):
 
 ```toml
+# ICON_SOURCES = "off"             # on by default: Level 2 looks up published sources (never the image)
 # ICON_LLM_ENABLED = true          # off by default: Level 2 from templates, nothing sent to a model
 # GEMINI_API_KEY = "..."           # Google AI Studio key (used only with ICON_LLM_ENABLED)
 # ICON_LLM_PROVIDER = "ollama"     # or "none" for the template only

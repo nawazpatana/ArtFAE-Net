@@ -140,6 +140,7 @@ ICON_THRESHOLD = icon.threshold(st.secrets)
 ICON_MARGIN = icon.margin(st.secrets)  # top-1 must beat the nearest different artwork by this much
 ICON_LLM = icon.llm_enabled(st.secrets)  # ICON_LLM_ENABLED: off by default (Level 2 from templates, no model)
 ICON_PROVIDER = icon.provider(st.secrets)  # template unless ICON_LLM; then gemini (GEMINI_API_KEY) | ollama
+ICON_SOURCES = icon.sources_enabled(st.secrets)  # ICON_SOURCES: Level 2 source lookup, on by default (no tickbox)
 
 
 @st.cache_resource(show_spinner=False)
@@ -173,13 +174,13 @@ def example_by_sha() -> dict:
 
 def icon_sources(art: dict):
     """Sources for a recognised artwork: icon.cached_sources (memory, per artwork, complete lookups only, shared by
-    all sessions of this process). Called only after the opt-in box is ticked."""
+    all sessions of this process). Called when Level 2 is shown (ICON_SOURCES, on by default)."""
     return icon.cached_sources(art)
 
 
 def icon_lookup(ident: dict, key: str):
     """The works Level 2 reports on, with their sources: the identified artwork, else the CLIP top-k most similar
-    WikiArt works. Looked up once per image (session memory); called only when the opt-in box is ticked.
+    WikiArt works. Looked up once per image (session memory); called when Level 2 is shown (no tickbox).
     -> (works [(row, Sources, similar)], failed source names)."""
     memo = ss.setdefault("icon_src", {})
     if key not in memo:
@@ -845,7 +846,7 @@ def identification_html(ident, example) -> str:
 
 def iconology(r, V, example, key, data=None, img=None):
     """Panofsky's three levels: an automatic pre-iconographic description; the identification, metadata, possible
-    subjects (uploads, CLIP zero-shot) and (opt-in) what the sources record, in cited sentences; guided questions above
+    subjects (uploads, CLIP zero-shot) and what the sources record, in cited sentences; guided questions above
     the participant's own interpretation (a text box that is never stored, logged or downloaded)."""
     with st.container(key="iconology"):
         section(tr("icon_h"), tr("icon_intro"))
@@ -880,17 +881,18 @@ def iconology(r, V, example, key, data=None, img=None):
             l2 += subjects_html(subs)
         notations: list = []
         llm = ICON_LLM and ICON_PROVIDER.name != "template"
-        # opt-in, off by default: nothing is looked up (and, with ICON_LLM, nothing is sent) unless it is ticked
-        p = ICON_PROVIDER
-        if p.name == "gemini":
-            note, label = tr("icon_ai_x_gemini", model=p.model), tr("icon_ai_opt_in", provider=provider_label())
-        elif p.name == "ollama":
-            note, label = tr("icon_ai_x_ollama", url=p.url, model=p.model), tr("icon_ai_opt_in", provider=provider_label())
-        else:
-            note, label = tr("icon_ai_x_template"), tr("icon_ai_opt_in_template")
-        with st.container(key="icon_ai_box"):
-            st.markdown(f'<div class="af-note">{ui.esc(note)}</div>', unsafe_allow_html=True)
-            consent = st.checkbox(label, value=False, key=f"icon_ai_{key}", disabled=img is None)
+        consent = False
+        if llm:  # opt-in, off by default: with a model enabled, nothing is sent to it unless the box is ticked
+            p = ICON_PROVIDER
+            if p.name == "gemini":
+                note, label = tr("icon_ai_x_gemini", model=p.model), tr("icon_ai_opt_in", provider=provider_label())
+            else:
+                note, label = tr("icon_ai_x_ollama", url=p.url, model=p.model), tr("icon_ai_opt_in", provider=provider_label())
+            with st.container(key="icon_ai_box"):
+                st.markdown(f'<div class="af-note">{ui.esc(note)}</div>', unsafe_allow_html=True)
+                consent = st.checkbox(label, value=False, key=f"icon_ai_{key}", disabled=img is None)
+        # the default (no model): the sources are looked up straight away, titles and artists only, never the image
+        lookup = ICON_SOURCES and (not llm or consent)
         ai = icon_ai(img, r, V, ident, key, data) if llm and consent and img is not None else None
         if ai:  # ICON_LLM only: the model's draft (kept code path, off by default)
             analysis, docs, failed = ai
@@ -904,7 +906,7 @@ def iconology(r, V, example, key, data=None, img=None):
                 (f'<p class="af-muted" style="margin:.2rem 0">{ui.esc(empty)}</p>' if empty else "")
             l2 += (f'<div class="af-section">{ui.esc(head)}</div>' + icon_ai_status(analysis) + body
                    + (sources_html([d for d in docs if d.kind != "level1"], failed) if ident["recognised"] else ""))
-        elif consent and img is not None:  # Level 2 from the sources by templates (no model)
+        elif lookup:  # Level 2 from the sources by templates (no model)
             works, failed = icon_lookup(ident, key)
             if works:
                 blocks, docs = icon.compose_level2(works, L, icon_subjects())
@@ -916,6 +918,8 @@ def iconology(r, V, example, key, data=None, img=None):
                     notations = icon.block_notations([w for _, w, _ in works])
             else:
                 l2 += f'<p class="af-muted" style="margin:.3rem 0">{ui.esc(tr("icon_l2_no_works"))}</p>'
+        if lookup:
+            l2 += f'<p class="af-muted" style="margin:.3rem 0 0 0">{ui.esc(tr("icon_ai_x_template"))}</p>'
         st.markdown(ui.level(tr("icon_l2_h"), tr("icon_l2_x"), l2), unsafe_allow_html=True)
         if subs and ident["recognised"]:  # secondary once the artwork is known: collapsed, under its sources
             with st.expander(tr("icon_subj_h"), expanded=False):

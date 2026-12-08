@@ -454,7 +454,8 @@ def _live_ready():
 @pytest.mark.parametrize("lang", LANGS)
 def test_upload_gets_a_live_palette_and_an_identification(monkeypatch, lang):
     """A live upload: the palette is computed, the artwork is identified against the index (or "not recognised"
-    without one), and with the AI box unticked nothing is sent anywhere."""
+    without one), and Level 2 (lookup on by default, no tickbox) shows the possible subjects; with no index there are
+    no works to look up, so nothing is sent anywhere (this is the Streamlit Cloud case)."""
     from streamlit.testing.v1 import AppTest
     import streamlit as st
     monkeypatch.setenv("APP_MODE", "cloud_live"); monkeypatch.setenv("HF_HUB_OFFLINE", "1")
@@ -465,8 +466,9 @@ def test_upload_gets_a_live_palette_and_an_identification(monkeypatch, lang):
         if "huggingface.co" in str(url) or "hf.co" in str(url):
             return real(self, method, url, *a, **k)
         sent.append(url)
-        raise AssertionError(f"network request with the AI box unticked: {url}")
+        raise AssertionError(f"real network request: {url}")
     monkeypatch.setattr(requests.Session, "request", guard)
+    monkeypatch.delenv("ICON_SOURCES")  # the app's default: on
     st.cache_data.clear()
     at = AppTest.from_file(str(APP / "streamlit_app.py"), default_timeout=600); at.run()
     if lang != "en":
@@ -483,6 +485,6 @@ def test_upload_gets_a_live_palette_and_an_identification(monkeypatch, lang):
     # cloud_live never loads the artwork index (full mode only; tests/test_iconography.py covers a full-mode match)
     assert escape(i18n.t(lang, "icon_not_recognised")) in html and escape(i18n.t(lang, "icon_no_index")) in html
     box = [c for c in at.checkbox if c.key and c.key.startswith("icon_ai_")]
-    assert len(box) == 1 and box[0].value is False
-    assert sent == []
+    assert box == [] and sent == []
+    assert escape(i18n.t(lang, "icon_l2_no_works")) in html and escape(i18n.t(lang, "icon_subj_h")) in html
     assert escape(i18n.t(lang, "aes_not_score")) in html
