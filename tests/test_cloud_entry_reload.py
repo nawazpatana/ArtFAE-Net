@@ -46,9 +46,11 @@ print("CAPTION", any(c.value == "Pulled text" for c in at.caption))
 @pytest.fixture
 def app_copy(tmp_path):
     for d in ("app", "streamlit_cloud", "artfae_balance"):
-        shutil.copytree(ROOT / d, tmp_path / d, ignore=shutil.ignore_patterns("__pycache__", "assets"))
+        # never secrets.toml: pytest keeps its temporary folders after the run, so an API key would stay behind
+        shutil.copytree(ROOT / d, tmp_path / d, ignore=shutil.ignore_patterns("__pycache__", "assets", "secrets.toml"))
     (tmp_path / "app" / "assets").symlink_to(ROOT / "app" / "assets")
     shutil.copytree(ROOT / "src", tmp_path / "src", ignore=shutil.ignore_patterns("__pycache__"))
+    assert not list(tmp_path.rglob("secrets.toml"))
     return tmp_path
 
 
