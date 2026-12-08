@@ -137,6 +137,7 @@ def visuals(data: bytes, r: dict) -> dict:
 
 # ---------------------------------------------------------------- iconography (Panofsky levels 2 and 3)
 ICON_THRESHOLD = icon.threshold(st.secrets)
+ICON_MARGIN = icon.margin(st.secrets)  # top-1 must beat the nearest different artwork by this much
 ICON_PROVIDER = icon.provider(st.secrets)  # gemini (GEMINI_API_KEY) | ollama | template (no model)
 
 
@@ -189,7 +190,7 @@ def identify(data: bytes, r: dict, example) -> dict:
         example = EXAMPLES[example_by_sha()[sha]]
     if example is not None:
         return icon.known(example)
-    return icon.match(icon_index(APP_MODE), r.get("embedding"), ICON_THRESHOLD)
+    return icon.match(icon_index(APP_MODE), r.get("embedding"), ICON_THRESHOLD, ICON_MARGIN)
 
 
 def parts(ex):
@@ -734,17 +735,29 @@ def icon_ai_status(a) -> str:
         msg = tr("icon_ai_error")
     else:
         return ""
-    return f'<p class="af-muted" style="margin:.3rem 0"><b>{ui.esc(msg)}</b></p>'
+    detail = getattr(a, "detail", "")  # HTTP status or exception class only, never the key or the prompt
+    return (f'<p class="af-muted" style="margin:.3rem 0"><b>{ui.esc(msg)}</b>'
+            + (f' <span class="af-detail">({ui.esc(tr("icon_ai_detail", detail=detail))})</span>' if detail else "")
+            + '</p>')
 
 
 def identification_html(ident, example) -> str:
-    """The upload's identification line (gallery examples show their metadata instead)."""
+    """The upload's identification line (gallery examples show their metadata instead), with the nearest different
+    artwork and its score, so a doubtful match can be judged on the page."""
+    who_of = lambda a: ui.caption_text(a["artist"], a["title"] or tr("untitled"), a["year"])  # noqa: E731
+    nxt = ident.get("next")
+    nxt_html = (f'<p class="af-muted" style="margin:.2rem 0 0 0">'
+                f'{ui.esc(tr("icon_match_next", who=who_of(nxt), score=f"{nxt["score"]:.3f}"))}</p>') if nxt else ""
     if ident["recognised"]:
         a = ident["artwork"]
-        who = ui.caption_text(a["artist"], a["title"] or tr("untitled"), a["year"])
-        score, t = f'{ident["score"]:.3f}', f"{ICON_THRESHOLD:.2f}"
-        return (f'<p style="margin:0"><b>{ui.esc(tr("icon_match", who=who, score=score))}</b></p>'
-                f'<p class="af-muted" style="margin:.2rem 0 0 0">{ui.esc(tr("icon_match_x", t=t))}</p>')
+        score, t, m = f'{ident["score"]:.3f}', f"{ICON_THRESHOLD:.2f}", f"{ICON_MARGIN:.2f}"
+        return (f'<p style="margin:0"><b>{ui.esc(tr("icon_match", who=who_of(a), score=score))}</b></p>'
+                f'<p class="af-muted" style="margin:.2rem 0 0 0">{ui.esc(tr("icon_match_x", t=t, m=m))}</p>' + nxt_html)
+    if ident.get("reason") == "margin":  # close enough, but another artwork is almost as close
+        return (f'<p style="margin:0"><b>{ui.esc(tr("icon_not_recognised"))}</b></p>'
+                f'<p class="af-muted" style="margin:.2rem 0 0 0">'
+                f'{ui.esc(tr("icon_not_recognised_margin", score=f"{ident['score']:.3f}", m=f"{ICON_MARGIN:.2f}"))}</p>'
+                + nxt_html + f'<p class="af-muted" style="margin:.2rem 0 0 0">{ui.esc(tr("icon_not_recognised_tip"))}</p>')
     if icon_index(APP_MODE) is None:  # no index (gallery, cloud_live, or not built): a better image would not help
         return (f'<p style="margin:0"><b>{ui.esc(tr("icon_not_recognised"))}</b></p>'
                 f'<p class="af-muted" style="margin:.2rem 0 0 0">{ui.esc(tr("icon_no_index"))}</p>')

@@ -217,11 +217,81 @@ def test_missing_or_foreign_index_means_not_recognised(tmp_path):
     tiny_index(tmp_path / "b32.npz", clip="openai/clip-vit-base-patch32@abc")
     assert icon.load_index(tmp_path / "b32.npz", clip=CLIP) is None
     m = icon.match(None, unit(np.ones(768)), 0.5)
-    assert m == {"recognised": False, "score": None, "artwork": None}
+    assert m == {"recognised": False, "score": None, "artwork": None, "next": None, "gap": None, "reason": None}
     idx_ok = tiny_index(tmp_path / "ok.npz")
     assert icon.match(icon.load_index(tmp_path / "ok.npz"), np.ones(512), 0.5)["recognised"] is False  # wrong size
     assert icon.match(icon.load_index(tmp_path / "ok.npz"), None, 0.5)["recognised"] is False
     assert idx_ok.shape == (6, 768)
+
+
+def _index_with(path, vectors, n_random=20, seed=3):
+    """An index whose first rows are the given vectors, then random unit vectors (far from everything)."""
+    rng = np.random.default_rng(seed)
+    E = np.concatenate([np.asarray(vectors, np.float32), rng.normal(size=(n_random, 768)).astype(np.float32)])
+    E /= np.linalg.norm(E, axis=1, keepdims=True)
+    rows = [{"artwork_id": f"Style/artist-{i}_work-{i}", "artist": f"Artist {i}", "title": f"Work {i}", "year": "",
+             "style": "Style"} for i in range(len(E))]
+    icon.save_index(path, E, rows, CLIP)
+    return icon.load_index(path, clip=CLIP)
+
+
+def test_margin_rejects_a_match_when_another_artwork_is_almost_as_close(tmp_path):
+    rng = np.random.default_rng(1)
+    a = unit(rng.normal(size=768)); b = with_similarity(a, 0.90, seed=2)  # two different but similar artworks
+    idx = _index_with(tmp_path / "i.npz", [a, b])
+    q = unit(a + b)                                   # an image halfway between them: both score about 0.97
+    m = icon.match(idx, q, 0.95, 0.02)
+    assert m["score"] >= 0.95 and m["gap"] < 0.02 and not m["recognised"] and m["reason"] == "margin"
+    assert m["artwork"] is None and m["next"]["artwork_id"] in ("Style/artist-0_work-0", "Style/artist-1_work-1")
+    m = icon.match(idx, with_similarity(unit(idx.embeddings[0].astype(np.float32)), 0.99, seed=5), 0.95, 0.02)
+    assert m["recognised"] and m["reason"] is None and m["gap"] >= 0.02  # clearly nearer one of them: recognised
+    assert icon.match(idx, q, 0.95, 0.0)["recognised"]  # margin 0 = the threshold alone
+
+
+def test_margin_ignores_the_same_image_filed_twice(tmp_path):
+    rng = np.random.default_rng(4)
+    a = unit(rng.normal(size=768))
+    idx = _index_with(tmp_path / "i.npz", [a, with_similarity(a, 0.995, seed=6)])  # a WikiArt duplicate pair
+    m = icon.match(idx, a, 0.95, 0.02)
+    assert m["recognised"] and m["artwork"]["artwork_id"] == "Style/artist-0_work-0"
+    assert m["gap"] > 0.5  # measured against the next *different* work, not the duplicate (gap would be ~0.005)
+    assert m["next"]["artwork_id"] not in ("Style/artist-0_work-0", "Style/artist-1_work-1")
+
+
+def test_margin_setting(monkeypatch):
+    monkeypatch.delenv("ICON_MATCH_MARGIN", raising=False)
+    assert icon.margin() == icon.DEFAULT_MARGIN == 0.02
+    assert icon.margin({"ICON_MATCH_MARGIN": "0.05"}) == 0.05 and icon.margin({"ICON_MATCH_MARGIN": "0"}) == 0
+    for bad in ("x", "-0.1", "1"):
+        monkeypatch.setenv("ICON_MATCH_MARGIN", bad)
+        assert icon.margin() == icon.DEFAULT_MARGIN
+
+
+@pytest.mark.parametrize("artwork_id, url, exact", [
+    ("Baroque/rembrandt_the-bull-1650", "https://www.wikiart.org/en/rembrandt/the-bull-1650", True),
+    ("Art_Nouveau_Modern/alexandre-benois_magician-costume-design(2)", "https://www.wikiart.org/en/alexandre-benois", False),
+    ("Impressionism/claude-monet_a-windmill-near-zaandam(1)", "https://www.wikiart.org/en/claude-monet", False),
+])
+def test_wikiart_url_never_guesses_a_duplicate_files_page(artwork_id, url, exact):
+    assert icon.wikiart_url(artwork_id) == (url, exact)
+    art = dict(ART, artwork_id=artwork_id)
+    s = icon.wikiart_source(art)
+    assert s.url == url and ("artist page" in s.title) is (not exact)
+
+
+def test_wikidata_wikiart_id_gives_the_real_page(monkeypatch):
+    calls = []
+    web = fake_web(calls)
+
+    def with_p6002(url, params=None):
+        d = web(url, params)
+        if "?wikiart" in (params or {}).get("query", ""):
+            d["results"]["bindings"][0]["wikiart"] = {"value": "amedeo-modigliani/portrait-of-paul-alexandre-2"}
+        return d
+    art = dict(ART, artwork_id="Expressionism/amedeo-modigliani_portrait-of-paul-alexandre-1909(1)")
+    s = icon.gather_sources(art, get=with_p6002)
+    assert s.items[0].url == "https://www.wikiart.org/en/amedeo-modigliani/portrait-of-paul-alexandre-2"
+    assert "artist page" not in s.items[0].title
 
 
 def test_gallery_examples_are_known_without_an_index():
@@ -381,12 +451,15 @@ def test_gemini_unmatched_gets_only_unconfirmed_hypotheses(gemini):
 
 
 @pytest.mark.parametrize("raises, code", [(429, "rate"), (401, "auth"), (403, "auth"), (500, "busy"), (503, "busy"),
-                                          (404, "api"), ("net", "connection")])
+                                          (404, "api"), ("net", "connection"), ("badkey", "auth")])
 def test_gemini_errors_fall_back_to_the_template(gemini, raises, code):
-    gemini.raises = ConnectionError("down") if raises == "net" else gemini.APIError(raises, "x")
+    gemini.raises = (ConnectionError("down") if raises == "net" else
+                     gemini.APIError(400, "API key not valid. Please pass a valid API key.") if raises == "badkey" else
+                     gemini.APIError(raises, "x"))
     src = icon.gather_sources(ART, get=fake_web([])).items
     a, _ = icon.analyse(IMG, "L1", src, ART, "en", GEMINI)
     assert a.error == code and a.template and a.level3 == []
+    assert a.detail == ("ConnectionError" if raises == "net" else f"HTTP {400 if raises == 'badkey' else raises}")
     assert [s.label for s in a.level2] == ["depicts", "inception", "collection", "summary", "museum_subjects"]
 
 
@@ -509,6 +582,7 @@ def test_real_client_429_page_shows_reason_and_template(gallery_app, monkeypatch
     html = html_of(at)
     assert len(seen) == 1
     assert escape(i18n.t(lang, "icon_ai_rate")) in html and escape(i18n.t(lang, "icon_tpl_h")) in html
+    assert escape(i18n.t(lang, "icon_ai_detail", detail="HTTP 429 RESOURCE_EXHAUSTED")) in html  # the status, no key
     assert f"<b>{escape(i18n.t(lang, 'icon_f_depicts'))}</b>: Paul Alexandre" in html
     assert escape(i18n.t(lang, "icon_tpl_l3_none")) in html and escape(i18n.t(lang, "icon_ai_l3")) not in html
 
@@ -1012,6 +1086,41 @@ def test_full_mode_upload_of_a_resaved_example_is_identified(monkeypatch):
         _full_mode_upload_checks(AppTest, sent)
     finally:
         st.cache_data.clear(); st.cache_resource.clear()
+
+
+def _unrelated_images():
+    """Non-artwork images: a drawn bar chart, a noise "photo", a screenshot-like page, and real photos when this
+    machine has them (not shipped with the repository)."""
+    from PIL import ImageDraw
+    chart = Image.new("RGB", (640, 480), "white"); d = ImageDraw.Draw(chart)
+    for k, h in enumerate((120, 260, 190, 330, 90)):
+        d.rectangle((60 + k * 110, 430 - h, 130 + k * 110, 430), fill=(40 + 40 * k, 90, 200))
+    d.line((40, 430, 620, 430), fill="black", width=3); d.line((40, 40, 40, 430), fill="black", width=3)
+    noise = Image.fromarray(np.random.default_rng(0).integers(0, 255, (480, 640, 3), dtype=np.uint8))
+    page = Image.new("RGB", (800, 600), (250, 250, 250)); d = ImageDraw.Draw(page)
+    for y in range(60, 560, 28):
+        d.rectangle((60, y, 60 + (y * 37) % 600, y + 12), fill=(60, 60, 70))
+    out = {"bar chart": chart, "noise": noise, "text page": page}
+    for name, path in (("photo: portrait", "/opt/pytorch/test/onnx/assets/grace_hopper_517x606.jpg"),
+                       ("photo: flower", "/workspace/.venv/lib/python3.12/site-packages/sklearn/datasets/images/flower.jpg"),
+                       ("photo: temple", "/workspace/.venv/lib/python3.12/site-packages/sklearn/datasets/images/china.jpg")):
+        if Path(path).exists():
+            out[name] = Image.open(path).convert("RGB")
+    return out
+
+
+@pytest.mark.skipif(not _full_live_ready(), reason="needs torch, the cached CLIP checkpoint and the built index")
+def test_unrelated_images_are_not_identified_as_artworks():
+    import io
+    import inference as inf
+    idx = icon.load_index(clip=f"{inf.CLIP_MODEL}@{inf.CLIP_REVISION}")
+    eng = inf.load_engine(device="cpu", vision_only=True)
+    for name, im in _unrelated_images().items():
+        b = io.BytesIO(); im.save(b, "PNG")
+        r = inf.predict(eng, core.load_upload(b.getvalue()))
+        m = icon.match(idx, r["embedding"], icon.DEFAULT_THRESHOLD, icon.DEFAULT_MARGIN)
+        assert not m["recognised"] and m["artwork"] is None, (name, m["score"], m["next"])
+        assert m["score"] < 0.9, (name, m["score"])  # nowhere near the threshold
 
 
 def _full_mode_upload_checks(AppTest, sent):

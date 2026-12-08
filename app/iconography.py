@@ -47,10 +47,13 @@ import numpy as np
 import core
 
 LOG = logging.getLogger("artfae.iconography")  # model errors: status and the service's message, never keys or prompts
+_LAST_ERROR = threading.local()  # per session thread: the last model error's status (e.g. "HTTP 404 NOT_FOUND")
 INDEX_FILE = core.ASSETS / "wikiart_index.npz"
 # Provisional. Calibrated on the index (scripts/build_wikiart_index.py --calibrate) and on perturbed copies of the 12
 # gallery examples; see app/README.md, "Artwork identification".
 DEFAULT_THRESHOLD = 0.95
+DEFAULT_MARGIN = 0.02  # top-1 must also beat the nearest different artwork by this much (ICON_MATCH_MARGIN)
+DUPLICATE_SIM = 0.97   # index entries this similar to the top-1 are the same image filed twice: not "different"
 PROVIDERS = ("gemini", "ollama", "template")
 GEMINI_MODEL = "gemini-3.6-flash"  # stable Flash, multimodal (ai.google.dev models page, 2026-12-05)
 OLLAMA_MODEL = "qwen2.5vl"
@@ -143,27 +146,52 @@ def threshold(secrets=None) -> float:
     return t if 0 < t <= 1 else DEFAULT_THRESHOLD
 
 
-def match(index: Index | None, embedding, thresh: float) -> dict:
-    """{"recognised": bool, "score": best cosine similarity or None, "artwork": index row or None}.
-    The artwork is returned only when recognised."""
+def margin(secrets=None) -> float:
+    """ICON_MATCH_MARGIN from the environment, else Streamlit secrets, else DEFAULT_MARGIN; must be in [0, 1)."""
+    raw = os.environ.get("ICON_MATCH_MARGIN")
+    if raw is None and secrets is not None:
+        try:
+            raw = secrets.get("ICON_MATCH_MARGIN")
+        except Exception:  # noqa: BLE001  (no secrets.toml)
+            raw = None
+    try:
+        m = float(raw) if raw not in (None, "") else DEFAULT_MARGIN
+    except (TypeError, ValueError):
+        return DEFAULT_MARGIN
+    return m if 0 <= m < 1 else DEFAULT_MARGIN
+
+
+def match(index: Index | None, embedding, thresh: float, min_gap: float = DEFAULT_MARGIN) -> dict:
+    """{"recognised", "score" (top-1 cosine similarity), "artwork" (index row, only when recognised), "next" (the
+    nearest *different* artwork: index row with its score), "gap" (score - next score), "reason" (None | "threshold" |
+    "margin")}. Recognised only if score >= thresh and gap >= min_gap. Entries within DUPLICATE_SIM of the top-1 are
+    the same image filed twice in WikiArt, so they are skipped when looking for the next different artwork."""
+    none = {"recognised": False, "score": None, "artwork": None, "next": None, "gap": None, "reason": None}
     if index is None or embedding is None:
-        return {"recognised": False, "score": None, "artwork": None}
+        return none
     q = np.asarray(embedding, np.float32).reshape(-1)
     if q.shape[0] != index.embeddings.shape[1]:
-        return {"recognised": False, "score": None, "artwork": None}
+        return none
     q = q / (np.linalg.norm(q) or 1.0)
     E, step = index.embeddings, 8192  # float16 in memory; each chunk in float32 for BLAS (about 25 MB at a time)
     s = np.concatenate([E[i:i + step].astype(np.float32) @ q for i in range(0, len(E), step)])
-    i = int(np.argmax(s))
+    top = np.argpartition(-s, min(50, len(s) - 1))[:51] if len(s) > 51 else np.arange(len(s))
+    top = top[np.argsort(-s[top])]
+    i = int(top[0])
     score = float(s[i])
-    ok = score >= thresh
-    return {"recognised": ok, "score": score, "artwork": index.row(i, score) if ok else None}
+    lead = E[i].astype(np.float32)
+    j = next((int(k) for k in top[1:] if float(E[int(k)].astype(np.float32) @ lead) < DUPLICATE_SIM), None)
+    nxt = index.row(j, float(s[j])) if j is not None else None
+    gap = score - float(s[j]) if j is not None else 1.0
+    reason = "threshold" if score < thresh else "margin" if gap < min_gap else None
+    return {"recognised": reason is None, "score": score, "artwork": index.row(i, score) if reason is None else None,
+            "next": nxt, "gap": gap, "reason": reason}
 
 
 def known(example: dict) -> dict:
     """A gallery example: identified by its artwork ID, no index needed (score None = not a similarity match)."""
     artist, title, year = core.example_parts(example, "")
-    return {"recognised": True, "score": None,
+    return {"recognised": True, "score": None, "next": None, "gap": None, "reason": None,
             "artwork": {"artwork_id": example["artwork_id"], "artist": artist, "title": title, "year": year,
                         "style": example.get("style", ""), "score": None}}
 
@@ -199,11 +227,27 @@ def slugs(artwork_id: str) -> tuple[str, str]:
     return a, t
 
 
+_DUP_SUFFIX = re.compile(r"\(\d+\)$")
+
+
+def wikiart_url(artwork_id: str) -> tuple[str, bool]:
+    """(URL, exact). The ArtEmis ID is WikiArt's artist slug and image file name, which equals the artwork's page
+    slug (20 of 20 random index entries open; 70 of 72 study entries match the URL WikiArt's API gave). File names
+    ending in "(n)" (1,693 entries) are second images with the same name: their page slug is not derivable
+    ("-n" opened for 3 of 10), so those link to the artist's WikiArt page instead (exact = False)."""
+    a, t = slugs(artwork_id)
+    if _DUP_SUFFIX.search(t):
+        return f"https://www.wikiart.org/en/{a}", False
+    return f"https://www.wikiart.org/en/{a}/{t}", True
+
+
 def wikiart_source(art: dict) -> Source:
-    a, t = slugs(art["artwork_id"])
     rows = [("Title", art["title"]), ("Artist", art["artist"]), ("Date", art.get("year")), ("Style", art.get("style"))]
     text = "\n".join(f"{k}: {v}" for k, v in rows if v)
-    return Source("wikiart", f"WikiArt: {art['artist']}, {art['title']}", f"https://www.wikiart.org/en/{a}/{t}", text)
+    url, exact = wikiart_url(art["artwork_id"])
+    title = f"WikiArt: {art['artist']}, {art['title']}" + ("" if exact else " (artist page; the artwork's own page is "
+                                                                          "not known)")
+    return Source("wikiart", title, url, text)
 
 
 def _norm(s: str) -> str:
@@ -227,7 +271,8 @@ def wikidata_link(art: dict, get) -> tuple[str | None, str | None]:
     works (creator P170 = the artist's WikiArt ID) the one whose English label equals the title; when the slug gives a
     year, the work whose inception year is nearest to it (within YEAR_TOLERANCE, and unique). Ambiguous = no artwork."""
     a, t = slugs(art["artwork_id"])
-    rows = _sparql(f'SELECT ?i WHERE {{ ?i wdt:P6002 "{a}/{t}" }} LIMIT 2', get)
+    t = _DUP_SUFFIX.sub("", t)  # "(n)": WikiArt's slug is unknown, so the direct lookup would never match
+    rows = _sparql(f'SELECT ?i WHERE {{ ?i wdt:P6002 "{a}/{t}" }} LIMIT 2', get) if t == slugs(art["artwork_id"])[1] else []
     direct = _qid(_val(rows[0], "i")) if len(rows) == 1 else None
     rows = _sparql(f'''SELECT ?c ?i ?l (YEAR(?d) AS ?y) WHERE {{ ?c wdt:P6002 "{a}" .
         OPTIONAL {{ ?i wdt:P170 ?c ; rdfs:label ?l . FILTER(LANG(?l) = "en") OPTIONAL {{ ?i wdt:P571 ?d }} }} }}''', get)
@@ -275,14 +320,16 @@ def wikidata_facts(qid: str, get) -> tuple[Source | None, dict]:
         facts.setdefault(names.get(p, p), []).append(v)
         by_prop.setdefault(p, []).append(v)
     links = {"collections": [_qid(_val(b, "v")) for b in rows if _qid(_val(b, "p")) == "P195"]}
-    extra = _sparql(f'''SELECT ?enwiki ?met ?artic ?cma WHERE {{
+    extra = _sparql(f'''SELECT ?enwiki ?met ?artic ?cma ?wikiart WHERE {{
         OPTIONAL {{ ?a schema:about wd:{qid} ; schema:isPartOf <https://en.wikipedia.org/> ; schema:name ?enwiki }}
+        OPTIONAL {{ wd:{qid} wdt:P6002 ?wikiart }}
         OPTIONAL {{ wd:{qid} wdt:P3634 ?met }} OPTIONAL {{ wd:{qid} wdt:P4610 ?artic }}
         OPTIONAL {{ wd:{qid} p:P217 ?s . ?s ps:P217 ?cma ; pq:P195 wd:Q657415 }} }} LIMIT 1''', get)
     if extra:
         e = extra[0]
         links.update({k: _val(e, src) or None for k, src in
-                      (("enwiki", "enwiki"), ("met", "met"), ("artic", "artic"), ("cleveland", "cma"))})
+                      (("enwiki", "enwiki"), ("met", "met"), ("artic", "artic"), ("cleveland", "cma"),
+                       ("wikiart", "wikiart"))})
     if not facts:
         return None, links
     text = "\n".join(f"{k}: {'; '.join(dict.fromkeys(v))}" for k, v in facts.items())
@@ -369,6 +416,10 @@ def gather_sources(art: dict, get=None) -> Sources:
     if qid:
         src, links = _try(out.failed, "Wikidata", lambda: wikidata_facts(qid, get), (None, {}))
         out.items += [src] if src else []
+        if links.get("wikiart") and "/" in links["wikiart"]:  # WikiArt's own artwork ID, as Wikidata records it
+            w = out.items[0]
+            w.url = f"https://www.wikiart.org/en/{quote(links['wikiart'], safe='/')}"
+            w.title = w.title.replace(" (artist page; the artwork's own page is not known)", "")
     if links.get("enwiki"):
         s = _try(out.failed, "Wikipedia", lambda: wikipedia(links["enwiki"], get, "artwork"))
         out.items += [s] if s else []
@@ -502,6 +553,7 @@ class Analysis:
     template: bool = False   # Level 2 assembled from source facts, no model
     provider: str = "template"
     error: str | None = None  # "refused" | "auth" | "rate" | "busy" | "connection" | "api" | "truncated" | "empty"
+    detail: str = ""          # the error's HTTP status or exception class, never the key or the prompt
 
 
 def jpeg_bytes(img) -> bytes:
@@ -772,12 +824,16 @@ def ask_gemini(p: Provider, image: bytes, prompt: str, client_factory=None) -> t
                 raise
     except errors.APIError as e:
         code = getattr(e, "code", None)
-        LOG.warning("Gemini %s request failed: HTTP %s %s: %s", p.model, code, getattr(e, "status", ""),
-                    str(getattr(e, "message", "") or e)[:300])
-        return "", ("auth" if code in (401, 403) else "rate" if code == 429 else "busy" if code in (500, 503) else
+        msg = str(getattr(e, "message", "") or e)
+        LOG.warning("Gemini %s request failed: HTTP %s %s: %s", p.model, code, getattr(e, "status", ""), msg[:300])
+        _LAST_ERROR.detail = f"HTTP {code} {getattr(e, 'status', '') or ''}".strip()
+        bad_key = code == 400 and any(k in msg.upper() for k in ("API KEY", "API_KEY"))
+        return "", ("auth" if code in (401, 403) or bad_key else "rate" if code == 429 else
+                    "busy" if code in (500, 503) else
                     "refused" if code == 400 and "safety" in str(e).lower() else "api")
     except Exception as e:  # noqa: BLE001  (network, timeout, TLS: the request did not complete)
         LOG.warning("Gemini %s request did not complete: %s", p.model, type(e).__name__)
+        _LAST_ERROR.detail = type(e).__name__
         return "", "connection"
     fb = getattr(resp, "prompt_feedback", None)
     if fb is not None and getattr(fb, "block_reason", None):
@@ -852,10 +908,12 @@ def analyse(img, level1: str, sources: list, art: dict | None, lang: str, prov: 
     if prov.name == "template":
         return fallback, docs
     image = jpeg_bytes(img)
+    _LAST_ERROR.detail = ""
     text, err = _ask_cached(prov, image, image_sha256 or hashlib.sha256(image).hexdigest(), prompt, gemini_factory, post,
                             store=sources_complete)
     if not text.strip():
         fallback.error = err or "empty"
+        fallback.detail = getattr(_LAST_ERROR, "detail", "") if err else ""
         return fallback, docs
     l2, l3 = split_levels(text, len(docs))
     check_segments(l2, docs); check_segments(l3, docs)

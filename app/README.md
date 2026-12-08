@@ -195,7 +195,11 @@ print(r["top"], dict(zip(inf.EMOTIONS, r["probs"].round(3))))
 **Artwork identification.** An upload's CLIP ViT-L/14@336 image embedding (the one the emotion model already
 computes) is compared by cosine similarity with an index of the 49,011 ArtEmis artworks in
 `data/artemis_balanced` (train, val, test). The closest artwork is shown with its similarity if that is at or
-above the threshold; otherwise the app says "Artwork not recognised". Gallery examples are known by their artwork
+above the threshold **and** at least `ICON_MATCH_MARGIN` (default 0.02) ahead of the nearest *different* artwork;
+otherwise the app says "Artwork not recognised". Index entries within 0.97 of the top match are the same image filed
+twice in WikiArt and are skipped when finding that nearest different artwork. The page also shows the nearest
+different artwork and its score. On the 12 gallery examples altered six ways the margin costs one recognition (51
+instead of 52 of 72), and no exact copy of 3,000 random index entries fails it. Gallery examples are known by their artwork
 ID and need no index. Uploads that are not recognised get a tip to try a straight-on, uncropped image of the whole
 artwork (altered copies score lower; see the table below).
 
@@ -298,6 +302,15 @@ content and responses to improve its products, human reviewers may read them, an
 sensitive, confidential or personal information; paid (billed Cloud project) use is not used for product
 improvement. The opt-in text says so. For images that must not leave the computer, use Ollama.
 
+**WikiArt links.** The index stores no WikiArt URL; the ArtEmis ID is WikiArt's artist slug and image file name,
+which is the artwork's page address for 20 of 20 random index entries. File names ending in `(n)` (1,693 entries,
+second images with the same name) have no derivable page address (`-n` opened for 3 of 10), so they link to the
+artist's WikiArt page, labelled as such. When Wikidata links the artwork, its WikiArt ID (P6002) gives the real page.
+
+**Errors.** A failed model request shows its reason and its HTTP status (or the exception class), for example
+"(details: HTTP 429 RESOURCE_EXHAUSTED)"; an invalid or revoked key (HTTP 400 "API key not valid") is reported as a
+rejected key.
+
 Configure in `.streamlit/secrets.toml` (gitignored and never bundled):
 
 ```toml
@@ -305,6 +318,7 @@ GEMINI_API_KEY = "..."            # Google AI Studio key
 # ICON_LLM_PROVIDER = "ollama"     # or "none" for the template only
 # ICON_OLLAMA_MODEL = "qwen2.5vl"  # after `ollama pull qwen2.5vl`
 # ICON_MATCH_THRESHOLD = 0.95
+# ICON_MATCH_MARGIN = 0.02
 ```
 
 The human-evaluation study (`study/study_app.py`) is a separate app and never shows the AI analysis.
