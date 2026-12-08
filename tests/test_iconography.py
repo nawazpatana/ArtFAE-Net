@@ -998,7 +998,7 @@ def test_compose_level2_writes_one_cited_sentence_per_fact(lang):
         (t("icon_s_iconclass", v="73B57"), "wikidata", "https://www.wikidata.org/wiki/Q3201480"),
         (t("icon_s_location", v="Galleria Nazionale dell'Umbria"), "wikidata",  # no Chinese label: English
          "https://www.wikidata.org/wiki/Q3201480"),
-        (t("icon_s_iconclass_text", n="73B57", text=IC_73B57, zh=zh), "iconclass", "https://iconclass.org/73B57"),
+        (t("icon_s_iconclass_text", n="73B57", text=IC_73B57, zh=zh), "iconclass", "https://iconclass.org/en/73B57"),
         (t("icon_s_summary", v="Adoration of the Magi (Perugino, Perugia) is described here. Second sentence."),
          "wikipedia", wiki + "Adoration_of_the_Magi_%28Perugino%2C_Perugia%29"),
         (t("icon_s_artist_summary", v="Pietro Perugino is described here. Second sentence."), "wikipedia",
@@ -1057,10 +1057,32 @@ def test_possible_subjects_ranks_the_matching_subject_first():
     i = [r["notation"] for r in SUBJECTS.rows].index("73B57")
     subs = icon.possible_subjects(SUBJECTS, 3 * SUBJECTS.embeddings[i])  # any scale: normalised
     assert len(subs) == icon.TOP_SUBJECTS and subs[0][0]["notation"] == "73B57"
-    scores = [x for _, x in subs]
-    assert scores == sorted(scores, reverse=True) and 0 < sum(scores) <= 1 + 1e-6 and scores[0] > 0.5
+    sims = [x for _, x in subs]  # raw cosine similarities, not a distribution
+    assert sims == sorted(sims, reverse=True) and sims[0] == pytest.approx(1.0, abs=1e-5)
+    assert all(-1 <= x <= 1 for x in sims) and sims[1] < 0.99
     assert icon.possible_subjects(SUBJECTS, np.ones(512)) == [] and icon.possible_subjects(None, np.ones(768)) == []
     assert icon.possible_subjects(SUBJECTS, None) == []
+
+
+@pytest.mark.parametrize("notation, url", [
+    ("73B57", "https://iconclass.org/en/73B57"),
+    ("11H(JOHN THE BAPTIST)", "https://iconclass.org/en/11H%28JOHN%20THE%20BAPTIST%29"),
+    ("11HH(MARY MAGDALENE)", "https://iconclass.org/en/11HH%28MARY%20MAGDALENE%29"),
+    ("95A(PARIS)", "https://iconclass.org/en/95A%28PARIS%29"),
+])
+def test_iconclass_url_is_the_canonical_definition_page(notation, url):
+    """The form iconclass.org redirects to (checked by replaying the page's own requests for all 46 notations)."""
+    assert icon.iconclass_url(notation) == url
+
+
+def test_every_curated_iconclass_link_is_well_formed():
+    from urllib.parse import unquote, urlsplit
+    for r in SUBJECTS.rows:
+        u = icon.iconclass_url(r["notation"])
+        parts = urlsplit(u)
+        assert (parts.scheme, parts.netloc) == ("https", "iconclass.org") and parts.path.startswith("/en/"), u
+        assert re.fullmatch(r"/en/[A-Za-z0-9%]+", parts.path), u  # spaces and brackets percent-encoded
+        assert not parts.query and not parts.fragment and unquote(parts.path[4:]) == r["notation"], u
 
 
 @pytest.mark.parametrize("notation, group", [("73B57", "bible"), ("11F4", "bible"), ("11H(JEROME)", "saint"),
@@ -1389,16 +1411,27 @@ def _full_mode_upload_checks(AppTest, sent, monkeypatch):
     assert m and float(m.group(1)) >= icon.DEFAULT_THRESHOLD
     assert ai_box(at)[0].value is False and sent == []
     assert escape(i18n.t("en", "icon_not_recognised_tip")) not in html
-    # possible subjects (local CLIP zero-shot): three, each labelled as not verified, with a score; and the questions
-    items = re.findall(r"<li>Possible subject \(not verified\): ([^<]+) · <a href=\"https://iconclass\.org/[^\"]+\"[^>]*>"
-                       r"Iconclass [^<]+</a> · score (\d+)%</li>", html)
-    assert len(items) == 3, items
-    assert escape(i18n.t("en", "icon_subj_h")) in html and escape(i18n.t("en", "icon_q_h")) in html
-    assert escape(i18n.t("en", "icon_q_basis_subject", label=items[0][0])) in html
+    # identified: the possible subjects (local CLIP zero-shot) sit in a collapsed expander under the Level 2 card,
+    # ranked, each with its Iconclass definition page, the login note and the raw CLIP similarity (no percentages)
+    exp = [e for e in at.expander if e.label == i18n.t("en", "icon_subj_h")]
+    assert len(exp) == 1 and exp[0].proto.expanded is False
+    inside = " ".join(m.value for m in exp[0].markdown)
+    level2 = next(m.value for m in at.markdown if escape(i18n.t("en", "icon_l2_h")) in m.value)
+    assert "Possible subject (not verified)" not in level2  # not in the card itself
+    note = escape(i18n.t("en", "icon_subj_link_note"))
+    items = re.findall(r"<li>(\d)\. Possible subject \(not verified\): ([^<]+) · "
+                       r"<a href=\"(https://iconclass\.org/en/[^\"]+)\"[^>]*>Iconclass [^<]+</a>"
+                       r' <span class="af-muted af-subj-link-note">' + re.escape(note) + r"</span>"
+                       r" · CLIP similarity (0\.\d\d)</li>", inside)
+    assert [i[0] for i in items] == ["1", "2", "3"], inside
+    sims = [float(i[3]) for i in items]
+    assert sims == sorted(sims, reverse=True) and all(0.05 < x < 0.5 for x in sims)
+    assert "%" not in "".join(re.findall(r"<li>.*?</li>", inside))  # no softmax percentages
     n = len(SUBJECTS.rows)
-    assert f'<p class="af-subj-rank" style="margin:.1rem 0">{escape(i18n.t("en", "icon_subj_rank", n=n))}</p>' in html
-    assert i18n.t("en", "icon_subj_rank", n=n) == "The score only ranks the 46 listed subjects; it is not a probability."
-    assert "Historical persons (portraits)" in [i[0] for i in items]  # a portrait
+    assert f'<p class="af-subj-rank" style="margin:.1rem 0">{escape(i18n.t("en", "icon_subj_rank", n=n))}</p>' in inside
+    assert "not a probability" in i18n.t("en", "icon_subj_rank", n=n)
+    assert escape(i18n.t("en", "icon_q_h")) in html
+    assert "Historical persons (portraits)" in [i[1] for i in items]  # a portrait
     noise = Image.fromarray(np.random.default_rng(0).integers(0, 255, (300, 400, 3), dtype=np.uint8))
     b = io.BytesIO(); noise.save(b, "PNG")
     at.file_uploader(key="upload").set_value(("noise.png", b.getvalue(), "image/png")).run()
@@ -1406,6 +1439,10 @@ def _full_mode_upload_checks(AppTest, sent, monkeypatch):
     html = html_of(at)
     for k in ("icon_not_recognised", "icon_not_recognised_tip"):  # the tip comes with an index only
         assert escape(i18n.t("en", k)) in html, k
+    # not identified: the possible subjects are in the Level 2 card itself, not in an expander
+    assert not [e for e in at.expander if e.label == i18n.t("en", "icon_subj_h")]
+    level2 = next(m.value for m in at.markdown if escape(i18n.t("en", "icon_l2_h")) in m.value)
+    assert escape(i18n.t("en", "icon_subj_h")) in level2 and "1. Possible subject (not verified): " in level2
     assert escape(i18n.t("en", "icon_no_index")) not in html and sent == []
     # ticked: the sources of the 3 most similar WikiArt works (titles and artists only; the image is never sent)
     looked = []
@@ -1420,11 +1457,15 @@ def _full_mode_upload_checks(AppTest, sent, monkeypatch):
     at.radio(key="lang").set_value("zh").run()  # the same page in Traditional Chinese
     assert not at.exception, at.exception
     html = html_of(at)
-    zh = re.findall(r"<li>可能的主題（未經核實）：([^<]+) · <a [^>]*>Iconclass [^<]+</a> · 分數 (\d+)%</li>", html)
-    assert len(zh) == 3 and all(re.search(r"[\u4e00-\u9fff]", label) for label, _ in zh), zh
+    zh = re.findall(r"<li>(\d)\. 可能的主題（未經核實）：([^<]+) · <a [^>]*>Iconclass [^<]+</a>"
+                    r' <span class="af-muted af-subj-link-note">' + re.escape(escape(i18n.t("zh", "icon_subj_link_note")))
+                    + r"</span> · CLIP 相似度 (0\.\d\d)</li>", html)
+    assert [z[0] for z in zh] == ["1", "2", "3"] and all(re.search(r"[\u4e00-\u9fff]", z[1]) for z in zh), zh
     assert escape(i18n.t("zh", "icon_l2_similar_x", k=3)) in html and html.count("相似作品 ") == 3
     assert escape(i18n.t("zh", "icon_q_h")) in html and escape(i18n.t("zh", "icon_subj_h")) in html
     assert escape(i18n.t("zh", "icon_subj_rank", n=len(SUBJECTS.rows))) in html and "並不是機率" in html
+    assert "需免費登入 Iconclass" in i18n.t("zh", "icon_subj_link_note")
+    assert i18n.t("zh", "icon_subj_link_note")[0] == "（" and i18n.t("en", "icon_subj_link_note")[0] == "("
 
 
 
