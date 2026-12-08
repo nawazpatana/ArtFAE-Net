@@ -8,7 +8,7 @@ request fails the test.
 import ast
 import re
 import sys
-from html import escape
+from html import escape, unescape
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1055,13 +1055,60 @@ def test_subject_list_is_complete_and_bilingual():
 
 def test_possible_subjects_ranks_the_matching_subject_first():
     i = [r["notation"] for r in SUBJECTS.rows].index("73B57")
-    subs = icon.possible_subjects(SUBJECTS, 3 * SUBJECTS.embeddings[i])  # any scale: normalised
+    subs = icon.possible_subjects(SUBJECTS, 3 * SUBJECTS.embeddings[i], within=1.0)  # any scale: normalised
     assert len(subs) == icon.TOP_SUBJECTS and subs[0][0]["notation"] == "73B57"
     sims = [x for _, x in subs]  # raw cosine similarities, not a distribution
     assert sims == sorted(sims, reverse=True) and sims[0] == pytest.approx(1.0, abs=1e-5)
     assert all(-1 <= x <= 1 for x in sims) and sims[1] < 0.99
     assert icon.possible_subjects(SUBJECTS, np.ones(512)) == [] and icon.possible_subjects(None, np.ones(768)) == []
     assert icon.possible_subjects(SUBJECTS, None) == []
+    # by default, subjects far below the best are left out: here only the exact match remains
+    assert [r["notation"] for r, _ in icon.possible_subjects(SUBJECTS, SUBJECTS.embeddings[i])] == ["73B57"]
+
+
+def test_possible_subjects_leave_out_those_more_than_0_04_below_the_best():
+    assert icon.SUBJECT_WITHIN == 0.04
+    rng = np.random.default_rng(1)
+    counts = set()
+    for _ in range(200):  # mixtures of two or three subjects plus noise: every size from 1 to 3 occurs
+        w = rng.dirichlet([1, 1, 1])
+        e = sum(wi * SUBJECTS.embeddings[j] for wi, j in zip(w, rng.choice(len(SUBJECTS.rows), 3, replace=False)))
+        e = e + rng.normal(0, 0.01, e.shape)
+        full = icon.possible_subjects(SUBJECTS, e, within=1.0)
+        subs = icon.possible_subjects(SUBJECTS, e)
+        top = full[0][1]
+        assert subs == [(r, x) for r, x in full if x >= top - 0.04]  # a prefix of the top 3, the best always kept
+        assert 1 <= len(subs) <= icon.TOP_SUBJECTS
+        counts.add(len(subs))
+    assert counts == {1, 2, 3}
+
+
+def test_every_subject_has_a_wikidata_item_for_its_examples():
+    qids = [r["wikidata"] for r in SUBJECTS.rows]
+    assert all(re.fullmatch(r"Q[1-9]\d*", q) for q in qids) and len(set(qids)) == len(qids)
+    pinned = {"61B": "Q134307", "11H(JOHN THE BAPTIST)": "Q40662", "73B57": "Q488841", "31A": "Q10791", "25H": "Q107425"}
+    assert {r["notation"]: r["wikidata"] for r in SUBJECTS.rows if r["notation"] in pinned} == pinned
+
+
+@pytest.mark.parametrize("lang", LANGS)
+def test_examples_link_is_a_wikidata_image_grid_of_paintings_with_the_subject(lang):
+    from urllib.parse import unquote, urlsplit
+    for r in SUBJECTS.rows:
+        u = icon.examples_url(r["wikidata"], lang)
+        parts = urlsplit(u)
+        assert (parts.scheme, parts.netloc, parts.path) == ("https", "query.wikidata.org", "/embed.html"), u
+        assert not parts.query and " " not in u and "\n" not in u
+        q = unquote(parts.fragment)
+        assert q == icon.examples_query(r["wikidata"], lang)
+        assert q.startswith("#defaultView:ImageGrid\n")
+        assert f"{{ ?painting wdt:P180 wd:{r['wikidata']} }} UNION {{ ?painting wdt:P921 wd:{r['wikidata']} }}" in q
+        assert "?painting wdt:P31 wd:Q3305213 ; wdt:P18 ?image ." in q  # paintings, with a Commons image
+    q = icon.examples_query("Q134307", lang)
+    langs = '"zh-tw,zh-hant,zh-hk,en"' if lang == "zh" else '"en"'
+    assert f"wikibase:language {langs}" in q and "zh-hans" not in q and "zh-cn" not in q and '"zh,' not in q
+    for bad in ("", "Q", "Q0", "P180", "Q1 }", "q42"):
+        with pytest.raises(ValueError):
+            icon.examples_url(bad, lang)
 
 
 @pytest.mark.parametrize("notation, url", [
@@ -1444,24 +1491,29 @@ def _full_mode_upload_checks(AppTest, sent, monkeypatch):
     assert escape(i18n.t("en", "icon_ai_x_template")) in html
     assert escape(i18n.t("en", "icon_not_recognised_tip")) not in html
     # identified: the possible subjects (local CLIP zero-shot) sit in a collapsed expander under the Level 2 card,
-    # ranked, each with its Iconclass definition page, the login note and the raw CLIP similarity (no percentages)
+    # ranked, each with its Iconclass code (plain text), a "See examples" link and the raw CLIP similarity (no %)
     exp = [e for e in at.expander if e.label == i18n.t("en", "icon_subj_h")]
     assert len(exp) == 1 and exp[0].proto.expanded is False
     inside = " ".join(m.value for m in exp[0].markdown)
     level2 = next(m.value for m in at.markdown if escape(i18n.t("en", "icon_l2_h")) in m.value)
     assert "Possible subject (not verified)" not in level2  # not in the card itself
-    note = escape(i18n.t("en", "icon_subj_link_note"))
     items = re.findall(r"<li>(\d)\. Possible subject \(not verified\): ([^<]+) · "
-                       r"<a href=\"(https://iconclass\.org/en/[^\"]+)\"[^>]*>Iconclass [^<]+</a>"
-                       r' <span class="af-muted af-subj-link-note">' + re.escape(note) + r"</span>"
+                       r'<span class="af-subj-code" title="[^"]+">Iconclass ([^<]+)</span> · '
+                       r'<a href="(https://query\.wikidata\.org/embed\.html#[^"]+)"[^>]*>See examples</a>'
                        r" · CLIP similarity (0\.\d\d)</li>", inside)
-    assert [i[0] for i in items] == ["1", "2", "3"], inside
-    sims = [float(i[3]) for i in items]
+    assert 1 <= len(items) <= 3 and [i[0] for i in items] == [str(k) for k in range(1, len(items) + 1)], inside
+    assert "iconclass.org" not in inside and "login" not in inside  # the code is plain text, no login note
+    by_code = {r["notation"]: r for r in SUBJECTS.rows}
+    assert all(i[3] == escape(icon.examples_url(by_code[unescape(i[2])]["wikidata"], "en")) for i in items)
+    sims = [float(i[4]) for i in items]
     assert sims == sorted(sims, reverse=True) and all(0.05 < x < 0.5 for x in sims)
-    assert "%" not in "".join(re.findall(r"<li>.*?</li>", inside))  # no softmax percentages
+    assert sims[-1] >= sims[0] - 0.04 - 0.01  # within 0.04 of the best (two decimals shown)
+    assert "John the Baptist" not in [i[1] for i in items] and "The nude human figure" not in [i[1] for i in items]
+    assert "%" not in re.sub(r"<[^>]+>", "", "".join(re.findall(r"<li>.*?</li>", inside)))  # no percentages shown
     n = len(SUBJECTS.rows)
-    assert f'<p class="af-subj-rank" style="margin:.1rem 0">{escape(i18n.t("en", "icon_subj_rank", n=n))}</p>' in inside
-    assert "not a probability" in i18n.t("en", "icon_subj_rank", n=n)
+    rank = i18n.t("en", "icon_subj_rank", n=n, d="0.04")
+    assert f'<p class="af-subj-rank" style="margin:.1rem 0">{escape(rank)}</p>' in inside
+    assert "not a probability" in rank and "more than 0.04 below the best one are not shown" in rank
     assert escape(i18n.t("en", "icon_q_h")) in html
     assert "Historical persons (portraits)" in [i[1] for i in items]  # a portrait
     looked.clear()
@@ -1484,15 +1536,16 @@ def _full_mode_upload_checks(AppTest, sent, monkeypatch):
     at.radio(key="lang").set_value("zh").run()  # the same page in Traditional Chinese
     assert not at.exception, at.exception
     html = html_of(at)
-    zh = re.findall(r"<li>(\d)\. 可能的主題（未經核實）：([^<]+) · <a [^>]*>Iconclass [^<]+</a>"
-                    r' <span class="af-muted af-subj-link-note">' + re.escape(escape(i18n.t("zh", "icon_subj_link_note")))
-                    + r"</span> · CLIP 相似度 (0\.\d\d)</li>", html)
-    assert [z[0] for z in zh] == ["1", "2", "3"] and all(re.search(r"[\u4e00-\u9fff]", z[1]) for z in zh), zh
+    zh = re.findall(r"<li>(\d)\. 可能的主題（未經核實）：([^<]+) · <span class=\"af-subj-code\"[^>]*>Iconclass [^<]+</span>"
+                    r' · <a href="(https://query\.wikidata\.org/embed\.html#[^"]+)"[^>]*>查看範例</a>'
+                    r" · CLIP 相似度 (0\.\d\d)</li>", html)
+    assert zh and [z[0] for z in zh] == [str(k) for k in range(1, len(zh) + 1)], zh
+    assert all(re.search(r"[\u4e00-\u9fff]", z[1]) for z in zh), zh
+    assert all("zh-tw%2Czh-hant%2Czh-hk%2Cen" in z[2] for z in zh)  # Traditional Chinese labels in the grid
     assert escape(i18n.t("zh", "icon_l2_similar_x", k=3)) in html and html.count("相似作品 ") == 3
     assert escape(i18n.t("zh", "icon_q_h")) in html and escape(i18n.t("zh", "icon_subj_h")) in html
-    assert escape(i18n.t("zh", "icon_subj_rank", n=len(SUBJECTS.rows))) in html and "並不是機率" in html
-    assert "需免費登入 Iconclass" in i18n.t("zh", "icon_subj_link_note")
-    assert i18n.t("zh", "icon_subj_link_note")[0] == "（" and i18n.t("en", "icon_subj_link_note")[0] == "("
+    assert escape(i18n.t("zh", "icon_subj_rank", n=len(SUBJECTS.rows), d="0.04")) in html and "並不是機率" in html
+    assert "登入" not in html and "login" not in i18n.t("en", "icon_subj_x")
 
 
 
