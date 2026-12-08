@@ -149,7 +149,7 @@ def test_json_record_without_palette_is_unchanged_otherwise():
     a = core.result_record(r, app_mode="gallery", artwork_id="x/y", timestamp="t")
     b = core.result_record(r, app_mode="gallery", artwork_id="x/y", timestamp="t", palette=r["palette"])
     assert "palette" not in a and {k: v for k, v in b.items() if k != "palette"} == a
-    assert core.APP_VERSION == "1.3.0"
+    assert core.APP_VERSION == "1.4.0"
 
 
 # ================================================================ Q2 descriptive aesthetic properties

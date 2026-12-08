@@ -16,6 +16,7 @@ import json
 import logging
 import sys
 from pathlib import Path
+from urllib.parse import quote
 
 import numpy as np
 import streamlit as st
@@ -138,7 +139,8 @@ def visuals(data: bytes, r: dict) -> dict:
 # ---------------------------------------------------------------- iconography (Panofsky levels 2 and 3)
 ICON_THRESHOLD = icon.threshold(st.secrets)
 ICON_MARGIN = icon.margin(st.secrets)  # top-1 must beat the nearest different artwork by this much
-ICON_PROVIDER = icon.provider(st.secrets)  # gemini (GEMINI_API_KEY) | ollama | template (no model)
+ICON_LLM = icon.llm_enabled(st.secrets)  # ICON_LLM_ENABLED: off by default (Level 2 from templates, no model)
+ICON_PROVIDER = icon.provider(st.secrets)  # template unless ICON_LLM; then gemini (GEMINI_API_KEY) | ollama
 
 
 @st.cache_resource(show_spinner=False)
@@ -150,6 +152,14 @@ def icon_index(app_mode: str):  # app_mode: the cache key (Streamlit hashes pass
     if app_mode != "full":
         return None
     return icon.load_index(clip=f"{inf.CLIP_MODEL}@{inf.CLIP_REVISION}")
+
+
+@st.cache_resource(show_spinner=False)
+def icon_subjects():
+    """The curated Iconclass subjects with their CLIP text embeddings (small; every APP_MODE), or None. Gallery mode has
+    no CLIP (and no uploads): there the list only gives the Chinese names of Iconclass notations."""
+    clip = f"{inf.CLIP_MODEL}@{inf.CLIP_REVISION}" if hasattr(inf, "CLIP_MODEL") else None
+    return icon.load_subjects(clip=clip)
 
 
 @st.cache_data(show_spinner=False)
@@ -166,6 +176,70 @@ def icon_sources(art: dict):
     """Sources for a recognised artwork: icon.cached_sources (memory, per artwork, complete lookups only, shared by
     all sessions of this process). Called only after the opt-in box is ticked."""
     return icon.cached_sources(art)
+
+
+def icon_lookup(ident: dict, key: str):
+    """The works Level 2 reports on, with their sources: the identified artwork, else the CLIP top-k most similar
+    WikiArt works. Looked up once per image (session memory); called only when the opt-in box is ticked.
+    -> (works [(row, Sources, similar)], failed source names)."""
+    memo = ss.setdefault("icon_src", {})
+    if key not in memo:
+        arts = [(ident["artwork"], False)] if ident["recognised"] else [(n, True) for n in ident.get("neighbours") or []]
+        works = []
+        if arts:
+            with st.status(tr("icon_prog_sources"), expanded=False) as status:
+                works = [(a, icon_sources(a), similar) for a, similar in arts]
+                status.update(label=tr("icon_prog_done"), state="complete")
+        memo[key] = (works, list(dict.fromkeys(f for _, w, _ in works for f in w.failed)))
+    return memo[key]
+
+
+def subjects_html(subs) -> str:
+    """The upload's possible subjects (CLIP zero-shot), each labelled as not verified, with its score."""
+    if not subs:
+        return ""
+    items = "".join(
+        f'<li>{ui.esc(tr("icon_subj_item", label=sub[L if L in ("en", "zh") else "en"]))} · '
+        f'<a href="{ui.esc(icon.ICONCLASS_URL + quote(sub["notation"]))}" target="_blank" rel="noopener" '
+        f'title="{ui.esc(sub["iconclass"])}">Iconclass {ui.esc(sub["notation"])}</a> · '
+        f'{ui.esc(tr("icon_subj_score", score=f"{score * 100:.0f}%"))}</li>' for sub, score in subs)
+    n = len(icon_subjects().rows)
+    return (f'<div class="af-section">{ui.esc(tr("icon_subj_h"))}</div><ul class="af-subjects">{items}</ul>'
+            f'<p class="af-muted" style="margin:.1rem 0 .4rem 0">{ui.esc(tr("icon_subj_x", n=n))}</p>')
+
+
+def facts_html(blocks, docs) -> str:
+    """Level 2 from the sources: one heading per work, then its cited sentences."""
+    out = []
+    for b in blocks:
+        body = cited_html(b.segments, docs) if b.segments else \
+            f'<p class="af-muted" style="margin:.1rem 0 .4rem 0">{ui.esc(tr("icon_l2_src_empty"))}</p>'
+        out.append(f'<p style="margin:.4rem 0 0 0"><b>{ui.esc(b.head)}</b></p>' + body)
+    return "".join(out)
+
+
+def guided_group(example, subs, notations) -> tuple[str, str]:
+    """(question group, why): the Iconclass notation Wikidata records for the identified work, else the gallery
+    example's WikiArt genre, else the upload's most likely possible subject, else general questions."""
+    for n in notations:
+        g = icon.subject_group(n)
+        if g != "general":
+            return g, tr("icon_q_basis_iconclass", n=n)
+    if example:
+        genre = METADATA.get(example["file"], {}).get("genre", "")
+        if genre in icon.GENRE_GROUPS:
+            return icon.GENRE_GROUPS[genre], tr("icon_q_basis_genre", genre=i18n.genre(L, genre))
+    if subs:
+        top = subs[0][0]
+        return top["group"], tr("icon_q_basis_subject", label=top[L if L in ("en", "zh") else "en"])
+    return "general", ""
+
+
+def questions_html(group: str, why: str) -> str:
+    qs = "".join(f"<li>{ui.esc(tr(f'icon_q_{q}'))}</li>" for q in (f"{group}_{i}" for i in (1, 2, 3)))
+    for_ = tr("icon_q_for", group=tr(f"icon_qg_{group}")) + (f" ({why})" if why else "")
+    return (f'<div class="af-section">{ui.esc(tr("icon_q_h"))}</div>'
+            f'<p class="af-muted" style="margin:0 0 .2rem 0">{ui.esc(for_)}</p><ol class="af-questions">{qs}</ol>')
 
 
 def provider_label() -> str:
@@ -767,9 +841,9 @@ def identification_html(ident, example) -> str:
 
 
 def iconology(r, V, example, key, data=None, img=None):
-    """Panofsky's three levels: an automatic pre-iconographic description; the identification, metadata and (opt-in)
-    an AI iconographic analysis with cited sources; an AI draft of the iconological interpretation (opt-in) above the
-    participant's own interpretation (a text box that is never stored, logged or downloaded)."""
+    """Panofsky's three levels: an automatic pre-iconographic description; the identification, metadata, possible
+    subjects (uploads, CLIP zero-shot) and (opt-in) what the sources record, in cited sentences; guided questions above
+    the participant's own interpretation (a text box that is never stored, logged or downloaded)."""
     with st.container(key="iconology"):
         section(tr("icon_h"), tr("icon_intro"))
         pal = V["palette"]
@@ -797,7 +871,12 @@ def iconology(r, V, example, key, data=None, img=None):
             {"recognised": False, "score": None, "artwork": None}
         if not example:
             l2 = identification_html(ident, example)
-        # opt-in, off by default: nothing leaves this computer (no source lookup, no AI request) unless it is ticked
+        # possible subjects: uploads only, CLIP zero-shot on this server (no network)
+        subs = icon.possible_subjects(icon_subjects(), r.get("embedding")) if example is None else []
+        l2 += subjects_html(subs)
+        notations: list = []
+        llm = ICON_LLM and ICON_PROVIDER.name != "template"
+        # opt-in, off by default: nothing is looked up (and, with ICON_LLM, nothing is sent) unless it is ticked
         p = ICON_PROVIDER
         if p.name == "gemini":
             note, label = tr("icon_ai_x_gemini", model=p.model), tr("icon_ai_opt_in", provider=provider_label())
@@ -808,8 +887,8 @@ def iconology(r, V, example, key, data=None, img=None):
         with st.container(key="icon_ai_box"):
             st.markdown(f'<div class="af-note">{ui.esc(note)}</div>', unsafe_allow_html=True)
             consent = st.checkbox(label, value=False, key=f"icon_ai_{key}", disabled=img is None)
-        ai = icon_ai(img, r, V, ident, key, data) if consent and img is not None else None
-        if ai:
+        ai = icon_ai(img, r, V, ident, key, data) if llm and consent and img is not None else None
+        if ai:  # ICON_LLM only: the model's draft (kept code path, off by default)
             analysis, docs, failed = ai
             if analysis.template:
                 head = tr("icon_tpl_h")
@@ -821,17 +900,29 @@ def iconology(r, V, example, key, data=None, img=None):
                 (f'<p class="af-muted" style="margin:.2rem 0">{ui.esc(empty)}</p>' if empty else "")
             l2 += (f'<div class="af-section">{ui.esc(head)}</div>' + icon_ai_status(analysis) + body
                    + (sources_html([d for d in docs if d.kind != "level1"], failed) if ident["recognised"] else ""))
+        elif consent and img is not None:  # Level 2 from the sources by templates (no model)
+            works, failed = icon_lookup(ident, key)
+            if works:
+                blocks, docs = icon.compose_level2(works, L, icon_subjects())
+                similar = (f'<p class="af-muted" style="margin:.2rem 0">'
+                           f'{ui.esc(tr("icon_l2_similar_x", k=len(works)))}</p>') if works[0][2] else ""
+                l2 += (f'<div class="af-section">{ui.esc(tr("icon_l2_src_h"))}</div>' + similar
+                       + facts_html(blocks, docs) + sources_html(docs, failed))
+                if not works[0][2]:
+                    notations = icon.block_notations([w for _, w, _ in works])
+            else:
+                l2 += f'<p class="af-muted" style="margin:.3rem 0">{ui.esc(tr("icon_l2_no_works"))}</p>'
         st.markdown(ui.level(tr("icon_l2_h"), tr("icon_l2_x"), l2), unsafe_allow_html=True)
-        l3 = ""
+        l3 = questions_html(*guided_group(example, subs, notations))
         if ai:
             if analysis.level3:
-                l3 = (f'<div class="af-section">{ui.esc(tr("icon_ai_l3"))}</div>'
-                      f'<p class="af-muted" style="margin:0 0 .3rem 0">{ui.esc(tr("icon_ai_l3_x"))}</p>'
-                      + cited_html(analysis.level3, docs))
+                l3 += (f'<div class="af-section">{ui.esc(tr("icon_ai_l3"))}</div>'
+                       f'<p class="af-muted" style="margin:0 0 .3rem 0">{ui.esc(tr("icon_ai_l3_x"))}</p>'
+                       + cited_html(analysis.level3, docs))
             elif analysis.template:
-                l3 = f'<p class="af-muted" style="margin:0 0 .5rem 0">{ui.esc(tr("icon_tpl_l3_none"))}</p>'
+                l3 += f'<p class="af-muted" style="margin:0 0 .5rem 0">{ui.esc(tr("icon_tpl_l3_none"))}</p>'
             elif not analysis.error:
-                l3 = f'<p class="af-muted" style="margin:0 0 .5rem 0">{ui.esc(tr("icon_ai_l3_none"))}</p>'
+                l3 += f'<p class="af-muted" style="margin:0 0 .5rem 0">{ui.esc(tr("icon_ai_l3_none"))}</p>'
         st.markdown(ui.level(tr("icon_l3_h"), tr("icon_l3_x"),
                              l3 + f'<span class="af-private">{ui.esc(tr("icon_l3_private"))}</span>'),
                     unsafe_allow_html=True)
@@ -941,7 +1032,8 @@ def page_about():
     R = {r["key"]: r for r in RESULTS["rows"]}
     st.markdown(ui.card(ui.esc(tr("about_method")).replace("\n\n", "<br><br>"), tr("about_method_h")), unsafe_allow_html=True)
     emotion_categories()
-    st.markdown(ui.card(ui.esc(tr("about_panofsky")), tr("about_panofsky_h")), unsafe_allow_html=True)
+    llm = (" " + tr("about_panofsky_llm", provider=provider_label())) if ICON_LLM and ICON_PROVIDER.name != "template" else ""
+    st.markdown(ui.card(ui.esc(tr("about_panofsky") + llm), tr("about_panofsky_h")), unsafe_allow_html=True)
     st.markdown(tr("about_models"))
     H = RESULTS["holdout"]
     st.markdown(f"### {tr('about_holdout_h')}")

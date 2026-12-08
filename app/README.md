@@ -125,9 +125,11 @@ JPEG decoding uses (both sides stay at least 512 px), never written to disk, and
     measurements";
   - an iconological reading after Panofsky (1939): an automatic pre-iconographic description (Level 1); the
     title, artist, date, style and genre of gallery examples (WikiArt metadata), or for an upload the identified
-    ArtEmis artwork and its similarity, or "Artwork not recognised" (Level 2); an optional source lookup and
-    AI analysis of Levels 2 and 3 with cited sources (Gemini, Ollama, or a facts-only template), off by default (see "Iconography: Levels 2 and 3" below); and a private
-    box for the viewer's own interpretation, which is never saved, logged or downloaded.
+    ArtEmis artwork and its similarity, or "Artwork not recognised", and for an upload three possible Iconclass
+    subjects (not verified) from CLIP (Level 2); an optional source lookup, off by default, after which Level 2
+    states what the sources record in cited sentences (no AI model; see "Iconography: Levels 2 and 3" below);
+    questions suited to the subject to guide the viewer's own interpretation (Level 3); and a private box for that
+    interpretation, which is never saved, logged or downloaded.
 
   The examples come from the ArtEmis *validation* split and were chosen by annotator agreement only,
   never by model accuracy. No test images are included.
@@ -204,8 +206,9 @@ ID and need no index. Uploads that are not recognised get a tip to try a straigh
 artwork (altered copies score lower; see the table below).
 
 **Limitation on Streamlit Cloud.** The index is loaded in `full` mode only (the local demo). In `gallery` and
-`cloud_live`, the two Streamlit Cloud modes, Levels 2 and 3 work for the 12 gallery examples only, and every other
-upload shows "Artwork not recognised" with a note that identification is not installed. Two reasons: the index is
+`cloud_live`, the two Streamlit Cloud modes, the source lookup works for the 12 gallery examples only, and every
+other upload shows "Artwork not recognised" with a note that identification is not installed (possible subjects
+and guided questions still work there: they need no index). Two reasons: the index is
 gitignored, so it is never deployed; and `cloud_live` has no room for it under its 2 GB memory budget (the peak-RSS
 test in `tests/test_cloud_live.py` measures 1960-1995 MB without it, and the index adds about 50 MB even as
 float16 with compact metadata). Identifying uploads on Cloud would need a smaller index (for example int8 or fewer
@@ -248,24 +251,57 @@ unindexed image being wrongly "recognised"), and how many of the 12 altered gall
 Most of the 13 index pairs at or above 0.99 are one work filed twice in WikiArt (for example
 `raphael_the-deposition-1507` and `raphael_the-deposition-1507-1`); a match can therefore name a duplicate entry.
 
-**Sources and AI analysis (opt-in, off by default).** Nothing in Levels 2 and 3 goes online until the viewer ticks
-the box in the iconological reading; **with the box unticked the app makes no network request at all**. Ticking it
-looks up the sources, for a recognised artwork only: WikiArt metadata (from the index), Wikidata (P180 depicts, P921
+**Possible subjects (uploads; local).** CLIP compares the upload's image embedding with the text embeddings of a
+curated list of 46 Iconclass subjects (`app/assets/iconclass_subjects.json`: notation, English and Traditional
+Chinese label, subject group, the phrase CLIP is shown, and Iconclass's own definition; built and checked against
+iconclass.org by `app/build_iconclass_subjects.py`, which also writes `iconclass_subjects.npz`, about 150 KB, in
+git). The three closest are shown as "Possible subject (not verified)" with their score and a link to Iconclass.
+The score is the softmax of CLIP's scaled similarities over the whole list: it compares the subject with the
+other 45, it is not the probability that the subject is present, and a subject outside the list cannot be
+suggested. The text embeddings are precomputed (three prompt templates averaged), so this needs no text encoder at
+run time and works in every mode with live inference, `cloud_live` included. Check on 2026-12-08, on up to 60 index
+artworks per subject whose WikiArt title names one of 28 subjects (1,202 works): the right subject was first for
+63 % and among the top 3 for 83 %; weakest for "landscape" (top 3: 62 %) and "dance" (65 %), strongest for the
+Annunciation, the Crucifixion, seascapes and portraits (93-100 %).
+
+**Sources and Level 2 (opt-in, off by default).** Nothing in Levels 2 and 3 goes online until the viewer ticks
+the box in the iconological reading; **with the box unticked the app makes no network request at all, and the
+image itself is never sent anywhere**: only artwork titles, artist names and identifiers go into the queries.
+Ticking it looks up the sources of the identified artwork, or, when the image is not identified (and the index is
+installed), of its 3 most similar WikiArt works by CLIP image similarity (duplicate entries skipped), which the page
+labels as similar works whose records only suggest what the image might show. The sources: WikiArt metadata
+(from the index), Wikidata (P180 depicts, P921
 main subject, P1257 Iconclass, P88 commissioned by, P276 location, P195 collection, P571 inception; linked by WikiArt
-ID P6002, else by the artist's work with the same English title and year), the English Wikipedia summaries of the
+ID P6002, else by the artist's work with the same English title and year), Iconclass's definition of each
+recorded notation (iconclass.org, at most 5), the English Wikipedia summaries of the
 artwork and the artist, and the Met, Art Institute of Chicago or Cleveland Museum of Art open-access record when
 Wikidata links one. A title shared by several of the artist's works is resolved by the inception year nearest to
 the WikiArt year (within 5 years, and only if one work is nearest). Wikidata queries get 20 s and one retry (the
 first query often takes 5-10 s); other sources 8 s. Complete lookups are cached in memory per artwork (at most 256);
-a lookup with a failed source is not cached, and neither is the model answer built on it (the page says which
-sources were unavailable). What happens next depends on
-the provider, `ICON_LLM_PROVIDER` (environment, else `.streamlit/secrets.toml`):
+a lookup with a failed source is not cached (the page says which sources were unavailable).
+
+Level 2 is then written by templates (`iconography.compose_level2`, sentences in `i18n.py`, English and Traditional
+Chinese): one sentence per fact ("Wikidata records that the work depicts …", "Iconclass defines 73B57 as …",
+"The English Wikipedia article on the work begins: …"), each ending with a numbered link to its source, under a
+heading per work. In Traditional Chinese, Wikidata values use their zh-tw, zh-hant or zh-hk label, and stay in
+English where Wikidata has none (often the case); Iconclass definitions and Wikipedia openings are quoted in
+English, with the Chinese name from the curated list where the notation is in it. No AI model is involved.
+
+**Level 3: guided questions.** Above the viewer's own box, three questions suited to the subject (biblical, saints,
+mythology, landscape, everyday life, history, portrait, still life, or general), chosen from the Iconclass
+notation Wikidata records for the identified work, else the gallery example's WikiArt genre, else the upload's
+most likely possible subject (said so on the page), else general questions.
+
+**LLM draft (disabled).** The earlier AI draft of Levels 2 and 3 is kept in the code but off unless
+`ICON_LLM_ENABLED` is `true` (environment, else `.streamlit/secrets.toml`); a Gemini key alone does not turn it on.
+When it is enabled, the box sends the image, Level 1 and the sources to the provider set by `ICON_LLM_PROVIDER`,
+the About page and privacy notices say so, and the rest of this section applies:
 
 | provider | when | what is sent | Level 2 | Level 3 |
 |---|---|---|---|---|
 | `gemini` (default) | `GEMINI_API_KEY` is set | image, Level 1, sources → Google's Gemini API (`ICON_GEMINI_MODEL`, default `gemini-3.6-flash`) | AI analysis with `[n]` citations | AI draft with `[n]` citations |
 | `ollama` | `ICON_LLM_PROVIDER = "ollama"` | the same → the Ollama server at `ICON_OLLAMA_URL` (default `http://localhost:11434`, model `ICON_OLLAMA_MODEL`, default `qwen2.5vl`) | AI analysis with `[n]` citations | AI draft with `[n]` citations |
-| template | no Gemini key, `ICON_LLM_PROVIDER = "none"`, or the model call failed | nothing (only the source lookups) | the facts the sources give (depicts, main subject, Iconclass, commissioned by, date, location, collection, Wikipedia summary, museum subject terms), each with its source | none |
+| template | no Gemini key, `ICON_LLM_PROVIDER = "none"`, or the model call failed | nothing (only the source lookups) | the facts the sources give (depicts, main subject, Iconclass, commissioned by, date, location, collection, Wikipedia summary, museum subject terms), each with its source | guided questions only |
 
 The image is re-encoded as JPEG (at most 1568 px, without EXIF). Neither Gemini nor Ollama has a citations API, so
 the sources go into the prompt as numbered documents and the model must end every factual sentence with `[n]`, and
@@ -314,7 +350,8 @@ rejected key.
 Configure in `.streamlit/secrets.toml` (gitignored and never bundled):
 
 ```toml
-GEMINI_API_KEY = "..."            # Google AI Studio key
+# ICON_LLM_ENABLED = true          # off by default: Level 2 from templates, nothing sent to a model
+# GEMINI_API_KEY = "..."           # Google AI Studio key (used only with ICON_LLM_ENABLED)
 # ICON_LLM_PROVIDER = "ollama"     # or "none" for the template only
 # ICON_OLLAMA_MODEL = "qwen2.5vl"  # after `ollama pull qwen2.5vl`
 # ICON_MATCH_THRESHOLD = 0.95

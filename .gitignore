@@ -72,6 +72,8 @@ study/precomputed/attention/
 #     normalizers/configs (~30 MB) and the 27 precomputed CLIP text embeddings ---
 !app/assets/models/**
 !app/assets/text_embeddings.npz
+# 2026-12-08: the CLIP text embeddings of the curated Iconclass subjects (~150 KB; app/build_iconclass_subjects.py)
+!app/assets/iconclass_subjects.npz
 
 # the iconography artwork index (~72 MB): built locally with scripts/build_wikiart_index.py, never committed
 app/assets/wikiart_index.npz

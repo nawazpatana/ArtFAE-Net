@@ -165,8 +165,9 @@ def no_real_network(monkeypatch):
     monkeypatch.setattr(requests, "post", lambda url, *a, **k: guard(None, "POST", url))
     # hermetic: an empty environment value wins over .streamlit/secrets.toml (iconography._setting), so a real key
     # in the developer's secrets file is never used by a test
-    for k in ("GEMINI_API_KEY", "ICON_LLM_PROVIDER", "ICON_GEMINI_MODEL", "ICON_OLLAMA_URL", "ICON_OLLAMA_MODEL"):
-        monkeypatch.setenv(k, "")
+    for k in ("ICON_LLM_ENABLED", "GEMINI_API_KEY", "ICON_LLM_PROVIDER", "ICON_GEMINI_MODEL", "ICON_OLLAMA_URL",
+              "ICON_OLLAMA_MODEL"):
+        monkeypatch.setenv(k, "")  # ICON_LLM_ENABLED "": the LLM draft is off unless a test turns it on
     icon.clear_answer_cache()
     icon.clear_source_cache()
     monkeypatch.setattr(icon, "WIKIDATA_RETRY_WAIT", 0)
@@ -217,7 +218,8 @@ def test_missing_or_foreign_index_means_not_recognised(tmp_path):
     tiny_index(tmp_path / "b32.npz", clip="openai/clip-vit-base-patch32@abc")
     assert icon.load_index(tmp_path / "b32.npz", clip=CLIP) is None
     m = icon.match(None, unit(np.ones(768)), 0.5)
-    assert m == {"recognised": False, "score": None, "artwork": None, "next": None, "gap": None, "reason": None}
+    assert m == {"recognised": False, "score": None, "artwork": None, "next": None, "gap": None, "reason": None,
+                 "neighbours": []}
     idx_ok = tiny_index(tmp_path / "ok.npz")
     assert icon.match(icon.load_index(tmp_path / "ok.npz"), np.ones(512), 0.5)["recognised"] is False  # wrong size
     assert icon.match(icon.load_index(tmp_path / "ok.npz"), None, 0.5)["recognised"] is False
@@ -372,8 +374,12 @@ IMG = Image.new("RGB", (64, 48), (120, 80, 40))
 
 # ---- provider choice
 def test_provider_choice(monkeypatch):
-    for k in ("GEMINI_API_KEY", "ICON_LLM_PROVIDER", "ICON_GEMINI_MODEL", "ICON_OLLAMA_URL", "ICON_OLLAMA_MODEL"):
+    for k in ("ICON_LLM_ENABLED", "GEMINI_API_KEY", "ICON_LLM_PROVIDER", "ICON_GEMINI_MODEL", "ICON_OLLAMA_URL",
+              "ICON_OLLAMA_MODEL"):
         monkeypatch.delenv(k, raising=False)  # this test checks the secrets fallback itself
+    assert icon.provider({"GEMINI_API_KEY": "k"}).name == "template"  # the LLM flag is off by default
+    assert icon.provider({"GEMINI_API_KEY": "k", "ICON_LLM_ENABLED": "true"}).name == "gemini"  # or in secrets
+    monkeypatch.setenv("ICON_LLM_ENABLED", "1")
     assert icon.provider().name == "template"                                   # no key: template
     assert icon.provider({"GEMINI_API_KEY": "k"}) == icon.Provider("gemini", icon.GEMINI_MODEL, key="k")
     monkeypatch.setenv("ICON_GEMINI_MODEL", "gemini-3.8-flash")
@@ -576,6 +582,7 @@ def test_real_client_429_page_shows_reason_and_template(gallery_app, monkeypatch
     _http_429(monkeypatch, seen)
     monkeypatch.setattr(icon, "http_get", fake_web([]))
     monkeypatch.setenv("GEMINI_API_KEY", "dummy")
+    monkeypatch.setenv("ICON_LLM_ENABLED", "1")
     at = open_example(gallery_app, lang)
     ai_box(at)[0].check().run()
     assert not at.exception, at.exception
@@ -883,6 +890,164 @@ def test_no_anthropic_left():
     assert "anthropic" not in (ROOT / "streamlit_cloud/requirements.txt").read_text(encoding="utf-8").lower()
 
 
+# ---- Level 2 without a model: cited sentences in both languages
+PERU = {"artwork_id": "Early_Renaissance/pietro-perugino_the-adoration-of-the-magi-1473", "artist": "Pietro Perugino",
+        "title": "The Adoration of the Magi", "year": "1473", "style": "Early Renaissance", "score": None}
+IC_73B57 = ("adoration of the kings: the Wise Men present their gifts to the Christ-child (gold, frankincense and "
+            "myrrh)")
+
+
+def peru_web(calls):
+    """Wikidata with an Iconclass notation (P1257) and Traditional Chinese labels, iconclass.org, Wikipedia."""
+    E, PD = "http://www.wikidata.org/entity/", "http://www.wikidata.org/prop/direct/"
+
+    def get(url, params=None):
+        q = (params or {}).get("query", "")
+        calls.append(url)
+        if url == icon.WIKIDATA_SPARQL:
+            if 'P6002 "pietro-perugino/the-adoration-of-the-magi-1473"' in q:
+                return {"results": {"bindings": [{"i": {"value": E + "Q3201480"}}]}}
+            if 'P6002 "pietro-perugino"' in q:
+                return {"results": {"bindings": [{"c": {"value": E + "Q192235"}}]}}
+            if "VALUES ?p" in q:
+                return {"results": {"bindings": [
+                    {"p": {"value": PD + "P180"}, "v": {"value": E + "Q207036"}, "vl": {"value": "Adoration of the Magi"},
+                     "vt": {"value": "三王來朝"}},
+                    {"p": {"value": PD + "P180"}, "v": {"value": E + "Q345"}, "vl": {"value": "Virgin Mary"},
+                     "vh": {"value": "聖母瑪利亞"}},
+                    {"p": {"value": PD + "P1257"}, "v": {"value": "73B57"}},
+                    {"p": {"value": PD + "P276"}, "v": {"value": E + "Q1494"},
+                     "vl": {"value": "Galleria Nazionale dell'Umbria"}}]}}
+            if "?enwiki" in q:
+                return {"results": {"bindings": [{"enwiki": {"value": "Adoration of the Magi (Perugino, Perugia)"}}]}}
+            if "schema:about wd:Q192235" in q:
+                return {"results": {"bindings": [{"n": {"value": "Pietro Perugino"}}]}}
+            return {"results": {"bindings": []}}
+        if url == icon.ICONCLASS_URL + "73B57.json":
+            return {"n": "73B57", "txt": {"en": IC_73B57}}
+        if url.startswith(icon.WIKIPEDIA_SUMMARY):
+            from urllib.parse import unquote
+            name = unquote(url.rsplit("/", 1)[-1]).replace("_", " ")
+            return {"title": name, "extract": f"{name} is described here. Second sentence. Third.",
+                    "content_urls": {"desktop": {"page": f"https://en.wikipedia.org/wiki/{url.rsplit('/', 1)[-1]}"}}}
+        raise AssertionError(f"unexpected URL {url}")
+    return get
+
+
+SUBJECTS = icon.load_subjects(clip=CLIP)
+
+
+@pytest.mark.parametrize("lang", LANGS)
+def test_compose_level2_writes_one_cited_sentence_per_fact(lang):
+    calls = []
+    src = icon.gather_sources(PERU, get=peru_web(calls))
+    assert src.failed == [] and icon.ICONCLASS_URL + "73B57.json" in calls
+    blocks, docs = icon.compose_level2([(PERU, src, False)], lang, SUBJECTS)
+    (b,) = blocks
+    assert not b.similar and b.head == i18n.t(lang, "icon_s_who", artist="Pietro Perugino",
+                                              title="The Adoration of the Magi", year=", 1473")
+    got = [(seg.text, docs[seg.cites[0]].kind, docs[seg.cites[0]].url) for seg in b.segments]
+    assert all(len(seg.cites) == 1 for seg in b.segments)
+    t = lambda k, **kw: i18n.t(lang, k, **kw)  # noqa: E731
+    sep = "；" if lang == "zh" else "; "
+    depicts = sep.join(["三王來朝", "聖母瑪利亞"] if lang == "zh" else ["Adoration of the Magi", "Virgin Mary"])
+    zh = t("icon_s_zh_label", label="三王朝拜") if lang == "zh" else ""
+    wiki = "https://en.wikipedia.org/wiki/"
+    assert got == [
+        (t("icon_s_wikiart", style=t("icon_s_style", style=i18n.style(lang, "Early Renaissance"))), "wikiart",
+         "https://www.wikiart.org/en/pietro-perugino/the-adoration-of-the-magi-1473"),
+        (t("icon_s_depicts", v=depicts), "wikidata", "https://www.wikidata.org/wiki/Q3201480"),
+        (t("icon_s_iconclass", v="73B57"), "wikidata", "https://www.wikidata.org/wiki/Q3201480"),
+        (t("icon_s_location", v="Galleria Nazionale dell'Umbria"), "wikidata",  # no Chinese label: English
+         "https://www.wikidata.org/wiki/Q3201480"),
+        (t("icon_s_iconclass_text", n="73B57", text=IC_73B57, zh=zh), "iconclass", "https://iconclass.org/73B57"),
+        (t("icon_s_summary", v="Adoration of the Magi (Perugino, Perugia) is described here. Second sentence."),
+         "wikipedia", wiki + "Adoration_of_the_Magi_%28Perugino%2C_Perugia%29"),
+        (t("icon_s_artist_summary", v="Pietro Perugino is described here. Second sentence."), "wikipedia",
+         wiki + "Pietro_Perugino")]
+    assert icon.block_notations([src]) == ["73B57"] and icon.subject_group("73B57") == "bible"
+    if lang == "zh":
+        assert "三王來朝" in got[1][0] and "早期文藝復興" in got[0][0] and "（即「三王朝拜」）" in got[4][0]
+
+
+def test_iconclass_failure_is_reported_and_the_rest_kept():
+    calls = []
+    good = peru_web(calls)
+
+    def get(url, params=None):
+        if url.startswith(icon.ICONCLASS_URL):
+            raise ConnectionError("offline")
+        return good(url, params)
+    src = icon.gather_sources(PERU, get=get)
+    assert src.failed == ["Iconclass"] and {s.kind for s in src.items} == {"wikiart", "wikidata", "wikipedia"}
+
+
+@pytest.mark.parametrize("lang", LANGS)
+def test_unidentified_image_reports_the_top_k_similar_works(tmp_path, lang):
+    rng = np.random.default_rng(5)
+    a = unit(rng.normal(size=768))
+    b, c, d = (with_similarity(a, x, seed=k) for k, x in ((2, 0.80), (3, 0.78), (4, 0.75)))
+    dup = with_similarity(a, 0.995, seed=9)  # the same image as a, filed twice
+    idx = _index_with(tmp_path / "i.npz", [a, dup, b, c, d])
+    m = icon.match(idx, a, 1.5)  # a threshold no image reaches: not identified
+    assert not m["recognised"] and m["reason"] == "threshold"
+    ids = [n["artwork_id"] for n in m["neighbours"]]
+    assert ids == ["Style/artist-0_work-0", "Style/artist-2_work-2", "Style/artist-3_work-3"]  # no duplicate
+    works = [(n, icon.Sources([icon.wikiart_source(n)]), True) for n in m["neighbours"]]
+    blocks, docs = icon.compose_level2(works, lang)
+    assert [bl.similar for bl in blocks] == [True] * 3 and len(docs) == 3
+    who = i18n.t(lang, "icon_s_who", artist="Artist 2", title="Work 2", year="")
+    assert blocks[1].head == i18n.t(lang, "icon_s_similar_h", rank=2, who=who, score=f"{m['neighbours'][1]['score']:.3f}")
+    assert [bl.segments[0].cites for bl in blocks] == [[0], [1], [2]]
+
+
+# ---- possible subjects (CLIP zero-shot, local)
+def test_subject_list_is_complete_and_bilingual():
+    assert SUBJECTS is not None and len(SUBJECTS.rows) == len(SUBJECTS.embeddings) >= 40
+    groups = {"bible", "saint", "myth", "landscape", "daily", "history", "portrait", "still_life", "general"}
+    notations = [r["notation"] for r in SUBJECTS.rows]
+    assert len(set(notations)) == len(notations)
+    for r in SUBJECTS.rows:
+        assert r["en"] and r["zh"] and r["iconclass"] and r["prompt"] and r["group"] in groups, r
+        assert not re.search(r"[\u4e00-\u9fff]", r["en"]) and re.search(r"[\u4e00-\u9fff]", r["zh"]), r
+    assert np.allclose(np.linalg.norm(SUBJECTS.embeddings, axis=1), 1, atol=1e-4)
+    assert SUBJECTS.logit_scale == pytest.approx(100, rel=0.01)
+    assert icon.load_subjects(clip="openai/clip-vit-base-patch32@abc") is None  # another CLIP: no suggestions
+
+
+def test_possible_subjects_ranks_the_matching_subject_first():
+    i = [r["notation"] for r in SUBJECTS.rows].index("73B57")
+    subs = icon.possible_subjects(SUBJECTS, 3 * SUBJECTS.embeddings[i])  # any scale: normalised
+    assert len(subs) == icon.TOP_SUBJECTS and subs[0][0]["notation"] == "73B57"
+    scores = [x for _, x in subs]
+    assert scores == sorted(scores, reverse=True) and 0 < sum(scores) <= 1 + 1e-6 and scores[0] > 0.5
+    assert icon.possible_subjects(SUBJECTS, np.ones(512)) == [] and icon.possible_subjects(None, np.ones(768)) == []
+    assert icon.possible_subjects(SUBJECTS, None) == []
+
+
+@pytest.mark.parametrize("notation, group", [("73B57", "bible"), ("11F4", "bible"), ("11H(JEROME)", "saint"),
+                                             ("92C4", "myth"), ("25H2", "landscape"), ("41C5", "daily"),
+                                             ("41C", "still_life"), ("45H3", "history"), ("61B2", "portrait"),
+                                             ("31A", "general"), ("", "general")])
+def test_subject_group(notation, group):
+    assert icon.subject_group(notation) == group
+
+
+def test_subject_groups_of_the_list_agree_with_the_notation_rules():
+    for r in SUBJECTS.rows:
+        assert icon.subject_group(r["notation"]) == r["group"], r
+
+
+def test_llm_flag_is_off_by_default_and_needs_a_true_value(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    for v in ("", "0", "false", "no", "off", "maybe"):
+        monkeypatch.setenv("ICON_LLM_ENABLED", v)
+        assert not icon.llm_enabled() and icon.provider().name == "template", v
+    for v in ("1", "true", "Yes", "ON"):
+        monkeypatch.setenv("ICON_LLM_ENABLED", v)
+        assert icon.llm_enabled() and icon.provider().name == "gemini", v
+
+
 # ================================================================ the app
 def html_of(at):
     return " ".join(m.value for m in at.markdown)
@@ -920,8 +1085,10 @@ def test_opt_in_off_by_default_and_no_network(gallery_app, gemini, monkeypatch, 
     monkeypatch.setattr(icon, "http_post", lambda *a, **k: calls.append(a) or {})
     if prov == "gemini":
         monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+        monkeypatch.setenv("ICON_LLM_ENABLED", "1")
     elif prov == "ollama":
         monkeypatch.setenv("ICON_LLM_PROVIDER", "ollama")
+        monkeypatch.setenv("ICON_LLM_ENABLED", "1")
     at = open_example(gallery_app, lang)
     box = ai_box(at)
     want_label = {"gemini": i18n.t(lang, "icon_ai_opt_in", provider=f"Google Gemini, {icon.GEMINI_MODEL}"),
@@ -941,6 +1108,7 @@ def test_opt_in_off_by_default_and_no_network(gallery_app, gemini, monkeypatch, 
 def test_gemini_opt_in_shows_cited_levels_2_and_3_above_the_own_box(gallery_app, gemini, monkeypatch, lang):
     monkeypatch.setattr(icon, "http_get", fake_web([]))
     monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setenv("ICON_LLM_ENABLED", "1")
     at = open_example(gallery_app, lang)
     ai_box(at)[0].check().run()
     assert not at.exception, at.exception
@@ -966,6 +1134,7 @@ def test_gemini_opt_in_shows_cited_levels_2_and_3_above_the_own_box(gallery_app,
 def test_page_shows_seen_in_the_image_emotion_note_and_progress(gallery_app, gemini, monkeypatch, lang):
     monkeypatch.setattr(icon, "http_get", fake_web([]))
     monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setenv("ICON_LLM_ENABLED", "1")
     gemini.text = (icon.L2 + "\nThe sitter is Paul Alexandre [1]. He sits with folded hands [image]. Viewers feel "
                    "uneasy, at 22.5% fear [6]. Saint Paul looks on [image].\n" + icon.L3 + "\nPainted in 1909 [2].")
     at = open_example(gallery_app, lang)
@@ -983,20 +1152,42 @@ def test_page_shows_seen_in_the_image_emotion_note_and_progress(gallery_app, gem
 
 
 @pytest.mark.parametrize("lang", LANGS)
-def test_template_opt_in_lists_facts_and_no_level3(gallery_app, gemini, monkeypatch, lang):
+def test_template_level2_page_cites_every_sentence_and_shows_guided_questions(gallery_app, gemini, monkeypatch, lang):
+    """The default (ICON_LLM_ENABLED off): even with a Gemini key configured no model is asked; ticking the box looks
+    up the sources and Level 2 is written from them, one cited sentence per fact; Level 3 shows guided questions for
+    the example's genre (portrait) above the participant's own box, and no AI draft."""
     monkeypatch.setattr(icon, "http_get", fake_web([]))
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")  # a key alone does not turn the LLM on
     at = open_example(gallery_app, lang)
+    html = html_of(at)
+    q1 = escape(i18n.t(lang, "icon_q_portrait_1"))
+    assert q1 in html  # the questions are there before anything is looked up
+    assert escape(i18n.t(lang, "icon_subj_h")) not in html  # possible subjects: uploads only
     ai_box(at)[0].check().run()
     assert not at.exception, at.exception
     html = html_of(at)
-    assert escape(i18n.t(lang, "icon_tpl_h")) in html and escape(i18n.t(lang, "icon_tpl_l3_none")) in html
-    assert f"<b>{escape(i18n.t(lang, 'icon_f_depicts'))}</b>: Paul Alexandre" in html
-    assert escape(i18n.t(lang, "icon_ai_l3")) not in html and gemini.requests == []
+    assert gemini.requests == [] and gemini.clients == []
+    assert escape(i18n.t(lang, "icon_l2_src_h")) in html
+    depicts = escape(i18n.t(lang, "icon_s_depicts", v="Paul Alexandre"))
+    assert depicts + '<sup><a href="https://www.wikidata.org/wiki/Q139401816"' in html
+    wiki = escape(i18n.t(lang, "icon_s_summary", v="Portrait of Paul Alexandre is described here."))
+    assert wiki + '<sup><a href="https://en.wikipedia.org/wiki/Portrait_of_Paul_Alexandre"' in html
+    assert escape(i18n.t(lang, "icon_s_museum_subjects", museum="The Metropolitan Museum of Art", v="Portraits")) in html
+    assert escape(i18n.t(lang, "icon_ai_uncited")) not in html  # every sentence cites its source
+    assert escape(i18n.t(lang, "icon_sources_h")) in html
+    for k in ("icon_ai_l3", "icon_tpl_l3_none", "icon_tpl_h"):
+        assert escape(i18n.t(lang, k)) not in html, k
+    why = i18n.t(lang, "icon_q_basis_genre", genre=i18n.genre(lang, "portrait"))
+    assert escape(i18n.t(lang, "icon_q_for", group=i18n.t(lang, "icon_qg_portrait")) + f" ({why})") in html
+    assert html.index(q1) < html.index(escape(i18n.t(lang, "icon_l3_private")))
+    assert at.text_area[0].label == i18n.t(lang, "icon_l3_box")
+    assert [x.label for x in at.status] == [i18n.t(lang, "icon_prog_done")]
 
 
 def test_gemini_rate_limit_shows_the_template_with_a_note(gallery_app, gemini, monkeypatch):
     monkeypatch.setattr(icon, "http_get", fake_web([]))
     monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setenv("ICON_LLM_ENABLED", "1")
     gemini.raises = gemini.APIError(429, "RESOURCE_EXHAUSTED")
     at = open_example(gallery_app, "en")
     ai_box(at)[0].check().run()
@@ -1010,6 +1201,7 @@ def test_opt_in_with_sources_offline_still_answers(gallery_app, gemini, monkeypa
         raise ConnectionError("offline")
     monkeypatch.setattr(icon, "http_get", offline)
     monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setenv("ICON_LLM_ENABLED", "1")
     at = open_example(gallery_app, "en")
     ai_box(at)[0].check().run()
     assert not at.exception, at.exception
@@ -1023,8 +1215,10 @@ def test_opt_in_with_sources_offline_still_answers(gallery_app, gemini, monkeypa
 def test_privacy_wording_names_the_provider(gallery_app, gemini, monkeypatch, lang, prov):
     if prov == "gemini":
         monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+        monkeypatch.setenv("ICON_LLM_ENABLED", "1")
     elif prov == "ollama":
         monkeypatch.setenv("ICON_LLM_PROVIDER", "ollama")
+        monkeypatch.setenv("ICON_LLM_ENABLED", "1")
     at = gallery_app
     at.run()
     if lang != "en":
@@ -1040,6 +1234,25 @@ def test_privacy_wording_names_the_provider(gallery_app, gemini, monkeypatch, la
                       else i18n.t(lang, f"privacy_ai_{o}")) not in html
     if prov == "gemini":
         assert "Google" in want and ("improve" in want or "改善" in want)
+    llm_note = i18n.t(lang, "about_panofsky_llm", provider="")[:12]
+    assert (escape(llm_note) in html) == (prov != "template")  # the About text says when a model is enabled
+
+
+@pytest.mark.parametrize("lang", LANGS)
+def test_default_privacy_wording_says_uploads_never_leave_the_server(gallery_app, monkeypatch, lang):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")  # configured but not enabled: the wording must not mention it
+    at = gallery_app
+    at.run()
+    if lang != "en":
+        at.radio(key="lang").set_value(lang).run()
+    at.radio(key="page").set_value("about").run()
+    html = html_of(at)
+    text = i18n.t(lang, "privacy_ai_template")
+    assert escape(i18n.t(lang, "about_privacy") + " " + text) in html
+    assert ("never leave the server" in text) if lang == "en" else ("絕不會離開伺服器" in text)
+    assert "Gemini" not in html and "Ollama" not in html
+    for k in ("upload_privacy", "about_privacy", "icon_ai_x_template"):
+        assert ("this computer" not in i18n.t(lang, k)) and ("本機" not in i18n.t(lang, k)), k
 
 
 def test_study_app_does_not_use_the_ai_analysis():
@@ -1083,7 +1296,7 @@ def test_full_mode_upload_of_a_resaved_example_is_identified(monkeypatch):
     st.cache_data.clear(); st.cache_resource.clear()
     # the full engine (GPU when available) must not outlive this test: engine() is cached without a mode key
     try:
-        _full_mode_upload_checks(AppTest, sent)
+        _full_mode_upload_checks(AppTest, sent, monkeypatch)
     finally:
         st.cache_data.clear(); st.cache_resource.clear()
 
@@ -1123,7 +1336,7 @@ def test_unrelated_images_are_not_identified_as_artworks():
         assert m["score"] < 0.9, (name, m["score"])  # nowhere near the threshold
 
 
-def _full_mode_upload_checks(AppTest, sent):
+def _full_mode_upload_checks(AppTest, sent, monkeypatch):
     at = AppTest.from_file(str(APP / "streamlit_app.py"), default_timeout=900); at.run()
     import io
     b = io.BytesIO(); Image.open(EXAMPLES[EX]["path"]).convert("RGB").save(b, "JPEG", quality=90)
@@ -1136,6 +1349,13 @@ def _full_mode_upload_checks(AppTest, sent):
     assert m and float(m.group(1)) >= icon.DEFAULT_THRESHOLD
     assert ai_box(at)[0].value is False and sent == []
     assert escape(i18n.t("en", "icon_not_recognised_tip")) not in html
+    # possible subjects (local CLIP zero-shot): three, each labelled as not verified, with a score; and the questions
+    items = re.findall(r"<li>Possible subject \(not verified\): ([^<]+) · <a href=\"https://iconclass\.org/[^\"]+\"[^>]*>"
+                       r"Iconclass [^<]+</a> · score (\d+)%</li>", html)
+    assert len(items) == 3, items
+    assert escape(i18n.t("en", "icon_subj_h")) in html and escape(i18n.t("en", "icon_q_h")) in html
+    assert escape(i18n.t("en", "icon_q_basis_subject", label=items[0][0])) in html
+    assert "Historical persons (portraits)" in [i[0] for i in items]  # a portrait
     noise = Image.fromarray(np.random.default_rng(0).integers(0, 255, (300, 400, 3), dtype=np.uint8))
     b = io.BytesIO(); noise.save(b, "PNG")
     at.file_uploader(key="upload").set_value(("noise.png", b.getvalue(), "image/png")).run()
@@ -1144,6 +1364,23 @@ def _full_mode_upload_checks(AppTest, sent):
     for k in ("icon_not_recognised", "icon_not_recognised_tip"):  # the tip comes with an index only
         assert escape(i18n.t("en", k)) in html, k
     assert escape(i18n.t("en", "icon_no_index")) not in html and sent == []
+    # ticked: the sources of the 3 most similar WikiArt works (titles and artists only; the image is never sent)
+    looked = []
+    monkeypatch.setattr(icon, "http_get", lambda url, params=None: looked.append((url, params)) or
+                        {"results": {"bindings": []}})
+    ai_box(at)[0].check().run()
+    assert not at.exception, at.exception
+    html = html_of(at)
+    assert escape(i18n.t("en", "icon_l2_similar_x", k=3)) in html and html.count("Similar artwork ") == 3
+    assert looked and all(u == icon.WIKIDATA_SPARQL for u, _ in looked) and sent == []
+    assert all(len(str(p)) < 2000 for _, p in looked)  # queries, not image data
+    at.radio(key="lang").set_value("zh").run()  # the same page in Traditional Chinese
+    assert not at.exception, at.exception
+    html = html_of(at)
+    zh = re.findall(r"<li>可能的主題（未經核實）：([^<]+) · <a [^>]*>Iconclass [^<]+</a> · 分數 (\d+)%</li>", html)
+    assert len(zh) == 3 and all(re.search(r"[\u4e00-\u9fff]", label) for label, _ in zh), zh
+    assert escape(i18n.t("zh", "icon_l2_similar_x", k=3)) in html and html.count("相似作品 ") == 3
+    assert escape(i18n.t("zh", "icon_q_h")) in html and escape(i18n.t("zh", "icon_subj_h")) in html
 
 
 

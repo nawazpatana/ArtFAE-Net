@@ -14,7 +14,7 @@ if [ -n "$(git status --porcelain -- app artfae_demo)" ]; then
 fi
 STAGE=$(mktemp -d)/artfae_demo
 mkdir -p "$STAGE"/{app,artfae_balance,src/artfae/features,src/artfae/models,tests,.streamlit}
-cp app/{streamlit_app.py,inference.py,core.py,gallery.py,visual.py,iconography.py,precompute_gallery.py,precompute_visual.py,build_aesthetic_percentiles.py,build_text_embeddings.py,verify_cloud_live.py,i18n.py,ui.py,README.md,requirements.txt,build_assets.py,package.sh} "$STAGE/app/"
+cp app/{streamlit_app.py,inference.py,core.py,gallery.py,visual.py,iconography.py,precompute_gallery.py,precompute_visual.py,build_aesthetic_percentiles.py,build_text_embeddings.py,build_iconclass_subjects.py,verify_cloud_live.py,i18n.py,ui.py,README.md,requirements.txt,build_assets.py,package.sh} "$STAGE/app/"
 cp -r app/assets "$STAGE/app/"
 rm -f "$STAGE/app/assets/wikiart_index.npz"  # gitignored, built locally (scripts/build_wikiart_index.py)
 find "$STAGE" -name secrets.toml -delete  # API keys never go into the bundle
