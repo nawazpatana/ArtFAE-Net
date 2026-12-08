@@ -16,7 +16,6 @@ import json
 import logging
 import sys
 from pathlib import Path
-from urllib.parse import quote
 
 import numpy as np
 import streamlit as st
@@ -194,17 +193,20 @@ def icon_lookup(ident: dict, key: str):
     return memo[key]
 
 
-def subjects_html(subs) -> str:
-    """The upload's possible subjects (CLIP zero-shot), each labelled as not verified, with its score."""
+def subjects_html(subs, heading: bool = True) -> str:
+    """The upload's possible subjects (CLIP zero-shot): rank, label (not verified), the Iconclass definition page with a
+    note on what it shows, and the raw CLIP similarity. heading=False inside the expander (its label is the heading)."""
     if not subs:
         return ""
+    note = f' <span class="af-muted af-subj-link-note">{ui.esc(tr("icon_subj_link_note"))}</span>'
     items = "".join(
-        f'<li>{ui.esc(tr("icon_subj_item", label=sub[L if L in ("en", "zh") else "en"]))} · '
-        f'<a href="{ui.esc(icon.ICONCLASS_URL + quote(sub["notation"]))}" target="_blank" rel="noopener" '
-        f'title="{ui.esc(sub["iconclass"])}">Iconclass {ui.esc(sub["notation"])}</a> · '
-        f'{ui.esc(tr("icon_subj_score", score=f"{score * 100:.0f}%"))}</li>' for sub, score in subs)
+        f'<li>{ui.esc(tr("icon_subj_item", rank=rank, label=sub[L if L in ("en", "zh") else "en"]))} · '
+        f'<a href="{ui.esc(icon.iconclass_url(sub["notation"]))}" target="_blank" rel="noopener" '
+        f'title="{ui.esc(sub["iconclass"])}">Iconclass {ui.esc(sub["notation"])}</a>{note} · '
+        f'{ui.esc(tr("icon_subj_score", score=f"{sim:.2f}"))}</li>' for rank, (sub, sim) in enumerate(subs, 1))
     n = len(icon_subjects().rows)
-    return (f'<div class="af-section">{ui.esc(tr("icon_subj_h"))}</div><ul class="af-subjects">{items}</ul>'
+    head = f'<div class="af-section">{ui.esc(tr("icon_subj_h"))}</div>' if heading else ""
+    return (head + f'<ul class="af-subjects">{items}</ul>'
             f'<p class="af-subj-rank" style="margin:.1rem 0">{ui.esc(tr("icon_subj_rank", n=n))}</p>'
             f'<p class="af-muted" style="margin:.1rem 0 .4rem 0">{ui.esc(tr("icon_subj_x", n=n))}</p>')
 
@@ -874,7 +876,8 @@ def iconology(r, V, example, key, data=None, img=None):
             l2 = identification_html(ident, example)
         # possible subjects: uploads only, CLIP zero-shot on this server (no network)
         subs = icon.possible_subjects(icon_subjects(), r.get("embedding")) if example is None else []
-        l2 += subjects_html(subs)
+        if not ident["recognised"]:  # an identified work: in an expander under its sources (below)
+            l2 += subjects_html(subs)
         notations: list = []
         llm = ICON_LLM and ICON_PROVIDER.name != "template"
         # opt-in, off by default: nothing is looked up (and, with ICON_LLM, nothing is sent) unless it is ticked
@@ -914,6 +917,9 @@ def iconology(r, V, example, key, data=None, img=None):
             else:
                 l2 += f'<p class="af-muted" style="margin:.3rem 0">{ui.esc(tr("icon_l2_no_works"))}</p>'
         st.markdown(ui.level(tr("icon_l2_h"), tr("icon_l2_x"), l2), unsafe_allow_html=True)
+        if subs and ident["recognised"]:  # secondary once the artwork is known: collapsed, under its sources
+            with st.expander(tr("icon_subj_h"), expanded=False):
+                st.markdown(subjects_html(subs, heading=False), unsafe_allow_html=True)
         l3 = questions_html(*guided_group(example, subs, notations))
         if ai:
             if analysis.level3:

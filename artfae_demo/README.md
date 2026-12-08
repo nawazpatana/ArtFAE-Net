@@ -1,7 +1,7 @@
 > **WARNING: Do NOT extract this bundle inside the ArtFAE-Net repository; it would overwrite tracked files
 > with this snapshot. Extract it in a separate folder.**
 
-Built from commit 67760e9 on 2026-12-08.
+Built from commit 16f812d on 2026-12-08.
 
 # ArtFAE-Net demo (English / 繁體中文)
 
@@ -263,10 +263,17 @@ Most of the 13 index pairs at or above 0.99 are one work filed twice in WikiArt 
 curated list of 46 Iconclass subjects (`app/assets/iconclass_subjects.json`: notation, English and Traditional
 Chinese label, subject group, the phrase CLIP is shown, and Iconclass's own definition; built and checked against
 iconclass.org by `app/build_iconclass_subjects.py`, which also writes `iconclass_subjects.npz`, about 150 KB, in
-git). The three closest are shown as "Possible subject (not verified)" with their score and a link to Iconclass,
-above the line "The score only ranks the 46 listed subjects; it is not a probability." The score is the softmax of CLIP's scaled similarities over the whole list: it compares the subject with the
-other 45, it is not the probability that the subject is present, and a subject outside the list cannot be
-suggested. The text embeddings are precomputed (three prompt templates averaged), so this needs no text encoder at
+git). The three closest are listed by rank as "Possible subject (not verified)", each with its raw CLIP similarity
+(cosine between the image and the subject's description, two decimals, for example 0.24) and its Iconclass
+definition page, noted as such: sample images on Iconclass are shown only to logged-in users (free account). A line
+below says the number only ranks the 46 listed subjects and is not a probability or a confidence; for artworks the
+best subject usually scores 0.18-0.28 (5th-95th percentile over 3,000 index works; median 0.23, median lead over the
+second 0.02). A subject outside the list cannot be suggested. For an identified artwork the list is secondary and
+sits in a collapsed "Possible subjects (not verified)" expander under the Level 2 card (after the work's sources);
+for an unidentified upload it is in the card. Iconclass links use the address the site itself redirects to,
+`https://iconclass.org/en/` plus the notation fully percent-encoded (`11H(JOHN THE BAPTIST)` ->
+`/en/11H%28JOHN%20THE%20BAPTIST%29`); on 2026-12-08 all 46 were checked by replaying the page's own requests
+(each loads its own definition; a made-up notation does not). The text embeddings are precomputed (three prompt templates averaged), so this needs no text encoder at
 run time and works in every mode with live inference, `cloud_live` included. Check on 2026-12-08, on up to 60 index
 artworks per subject whose WikiArt title names one of 28 subjects (1,202 works): the right subject was first for
 63 % and among the top 3 for 83 %; weakest for "landscape" (top 3: 62 %) and "dance" (65 %), strongest for the

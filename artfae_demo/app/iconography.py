@@ -67,6 +67,14 @@ SUBJECTS_JSON = core.ASSETS / "iconclass_subjects.json"
 SUBJECTS_NPZ = core.ASSETS / "iconclass_subjects.npz"
 TOP_SUBJECTS = 3       # possible subjects shown for an upload
 ICONCLASS_URL = "https://iconclass.org/"
+
+
+def iconclass_url(notation: str) -> str:
+    """The notation's definition page, in the form iconclass.org itself redirects to: /en/ plus the notation fully
+    percent-encoded, brackets and spaces included (11H(JOHN THE BAPTIST) -> /en/11H%28JOHN%20THE%20BAPTIST%29).
+    Checked 2026-12-08 for all 46 curated notations: each page loads its own definition; sample images on it are shown
+    to logged-in Iconclass users only."""
+    return f"{ICONCLASS_URL}en/{quote(notation, safe='')}"
 MAX_ICONCLASS = 5      # Iconclass notations looked up per artwork
 PROVIDERS = ("gemini", "ollama", "template")
 GEMINI_MODEL = "gemini-3.6-flash"  # stable Flash, multimodal (ai.google.dev models page, 2026-12-05)
@@ -404,7 +412,7 @@ def iconclass(notation: str, get) -> Source | None:
     text = ((d.get("txt") or {}).get("en") or "").strip()
     if not text:
         return None
-    return Source("iconclass", f"Iconclass {notation}", ICONCLASS_URL + quote(notation), f"{notation}: {text}",
+    return Source("iconclass", f"Iconclass {notation}", iconclass_url(notation), f"{notation}: {text}",
                   [("iconclass_text", f"{notation}|{text}")])
 
 
@@ -548,17 +556,17 @@ def load_subjects(json_path=SUBJECTS_JSON, npz_path=SUBJECTS_NPZ, clip: str | No
 
 
 def possible_subjects(subjects: Subjects | None, embedding, k: int = TOP_SUBJECTS) -> list:
-    """[(subject row, score)] for the k best-matching subjects. score: softmax of CLIP's scaled cosine similarities over
-    the whole list, so it says how this subject compares with the others in the list, not whether it is present."""
+    """[(subject row, similarity)] for the k best-matching subjects, best first. similarity: the raw CLIP cosine
+    similarity between the image and the subject's (prompt-ensembled) description. It only orders the list: for
+    artworks the best subject usually scores 0.18-0.28 (3,000 index works, 2026-12-08); it is not a probability."""
     if subjects is None or embedding is None:
         return []
     q = np.asarray(embedding, np.float32).reshape(-1)
     if q.shape[0] != subjects.embeddings.shape[1]:
         return []
     q = q / (np.linalg.norm(q) or 1.0)
-    logits = subjects.logit_scale * (subjects.embeddings @ q)
-    p = np.exp(logits - logits.max()); p /= p.sum()
-    return [(subjects.rows[int(i)], float(p[i])) for i in np.argsort(-p)[:k]]
+    sims = subjects.embeddings @ q
+    return [(subjects.rows[int(i)], float(sims[i])) for i in np.argsort(-sims)[:k]]
 
 
 # Iconclass notation prefix -> subject group (Level 3 guided questions), longest prefix first
