@@ -1,7 +1,7 @@
 """Task 2: softCE / KL / Brier on unique-top vs tied test artworks, per seed, mean ± SD over seeds.
 
 Primary: raw probabilities (T = 1). Secondary: T fitted on val per seed and kind, as in final_eval_v2.
-Integrity check first: macro-F1 and softCE(T) must reproduce runs/final_eval_v2/test_per_seed.csv.
+Integrity check first: macro-F1 and softCE(T) must reproduce results/final_eval_v2/test_per_seed.csv.
 """
 import numpy as np
 import pandas as pd
@@ -12,7 +12,7 @@ from common import MODELS, OUT, ROOT, SEEDS, Data, dist_metrics, evaluate, fmt, 
 def main():
     d = Data()
     tt = d.tt
-    ref = pd.read_csv(ROOT / "runs/final_eval_v2/test_per_seed.csv")
+    ref = pd.read_csv(ROOT / "results/final_eval_v2/test_per_seed.csv")
     groups = {"all": np.ones(len(tt.y), bool), "unique-top": tt.uniq, "tied": ~tt.uniq}
     rows = []
     for lab, (m, k) in MODELS.items():
@@ -27,14 +27,14 @@ def main():
                 for g, mask in groups.items():
                     rows.append({"model": lab, "seed": s, "scaling": tname, "group": g, "n": int(mask.sum()),
                                  **dist_metrics(p[mask], tt.y[mask])})
-    print("integrity: macro-F1 and softCE(T) reproduce runs/final_eval_v2/test_per_seed.csv for all 25 runs")
+    print("integrity: macro-F1 and softCE(T) reproduce results/final_eval_v2/test_per_seed.csv for all 25 runs")
     df = pd.DataFrame(rows)
     df.to_csv(OUT / "t2_ties_per_seed.csv", index=False)
 
     md = ["## Task 2. Distribution metrics on unique-top vs tied test artworks", "",
           f"Test: {int(tt.uniq.sum())} unique-top, {int((~tt.uniq).sum())} tied (top-vote tie, isclose atol 1e-5). "
           "Mean ± SD over seeds 42–46. Integrity check passed: macro-F1 and softCE(T) reproduce "
-          "runs/final_eval_v2/test_per_seed.csv for all 25 model × seed runs.", ""]
+          "results/final_eval_v2/test_per_seed.csv for all 25 model × seed runs.", ""]
     # the vote distribution itself: entropy differs strongly between groups, so give the floor
     ent = -(tt.y * np.log(tt.y + 1e-12)).sum(1)
     md += [f"Entropy of the human vote distribution (the softCE floor, = softCE − KL): unique-top "

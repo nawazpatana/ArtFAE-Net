@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 import torch
 
-from common_diag import (DELTA, EMOTIONS, OUT, PRI, ROOT, SEL, SEEDS, TRAIN_CSV, VAL_CSV, forward_set, load_run,
+from common_diag import (moved, DELTA, EMOTIONS, OUT, PRI, ROOT, SEL, SEEDS, TRAIN_CSV, VAL_CSV, forward_set, load_run,
                          load_set, sha, val_features)
 
 dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -18,9 +18,9 @@ cfg_out = {}
 reg = SEL["checkpoint_sha256"]
 rows = []
 for s in SEEDS:
-    app_d, run = ROOT / f"app/assets/models/s{s}", f"runs/L14_R3_lam0.3_s{s}"
+    app_d, run = ROOT / f"app/assets/models/s{s}", f"experiments/runs/L14_R3_lam0.3_s{s}"
     ck = torch.load(app_d / "best.pt", map_location="cpu", weights_only=False)
-    hist = json.loads((ROOT / run / "history.json").read_text())
+    hist = json.loads((ROOT / moved(run) / "history.json").read_text())
     hist = hist if isinstance(hist, list) else hist["history"]
     best_mf1 = max(hist, key=lambda h: h["val_macro_f1"])
     best_ce = min(hist, key=lambda h: h["val_soft_ce"])
@@ -85,17 +85,17 @@ for key in ("R3_MF1", "R3", "R1", "PROBE"):
     ms = load_set(key, dev)
     raw, _ = forward_set(ms, g, a, t, p, dev)
     for (run, *_), z in zip(ms, raw):
-        saved = np.load(ROOT / run / "val_logits.npy")
+        saved = np.load(ROOT / moved(run) / "val_logits.npy")
         repro[run] = {"shape": list(saved.shape), "max_abs_diff": float(np.abs(saved - z).max()),
-                      "val_logits_sha_matches_registry": sha(ROOT / run / "val_logits.npy") == reg[f"{run}/val_logits.npy"]}
+                      "val_logits_sha_matches_registry": sha(ROOT / moved(run) / "val_logits.npy") == reg[f"{run}/val_logits.npy"]}
     np.save(OUT / f"val_raw_{key}.npy", raw)
 cfg_out["val_logit_reproduction"] = repro
 # R3_s45 and L14_R3_lam0.3_s45 share a val_logits hash in the registry; are the weights the same?
-a45 = torch.load(ROOT / "runs/L14_R3_lam0.3_s45/best.pt", map_location="cpu", weights_only=False)
-b45 = torch.load(ROOT / "runs/revision_B/step1/R3_s45/best.pt", map_location="cpu", weights_only=False)
+a45 = torch.load(ROOT / "experiments/runs/L14_R3_lam0.3_s45/best.pt", map_location="cpu", weights_only=False)
+b45 = torch.load(ROOT / "experiments/runs/revision_B/step1/R3_s45/best.pt", map_location="cpu", weights_only=False)
 cfg_out["s45_note"] = {
-    "val_logits_identical": bool(np.array_equal(np.load(ROOT / "runs/L14_R3_lam0.3_s45/val_logits.npy"),
-                                                np.load(ROOT / "runs/revision_B/step1/R3_s45/val_logits.npy"))),
+    "val_logits_identical": bool(np.array_equal(np.load(ROOT / "experiments/runs/L14_R3_lam0.3_s45/val_logits.npy"),
+                                                np.load(ROOT / "experiments/runs/revision_B/step1/R3_s45/val_logits.npy"))),
     "weights_identical": all(torch.equal(a45["model"][k], b45["model"][k]) for k in a45["model"]),
     "mf1_saved_epoch": a45["epoch"],
 }
@@ -122,7 +122,7 @@ lab["inference SENTIMENT keys"] = list(inf.SENTIMENT)
 lab["train.csv p_* column order"] = [c[2:] for c in tr.columns if c.startswith("p_")]
 lab["val.csv p_* column order"] = [c[2:] for c in va.columns if c.startswith("p_")]
 # training code reads targets by name: df[[f"p_{e}" for e in EMOTIONS]]
-src = (ROOT / "artfae_balance/train.py").read_text()
+src = (ROOT / "src/artfae_balance/train.py").read_text()
 lab_res = {k: {"order": v, "same_as_EMOTIONS": list(v) == EMOTIONS} for k, v in lab.items()}
 lab_res["_train_targets_by_name"] = 'df[[f"p_{e}" for e in EMOTIONS]]' in src
 

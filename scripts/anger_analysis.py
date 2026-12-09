@@ -1,6 +1,6 @@
 """Anger analysis from annotations and the saved test logits only (no model is run).
 
-Writes runs/final_eval/analysis/anger_analysis.md
+Writes experiments/runs/final_eval/analysis/anger_analysis.md
 """
 import sys
 from pathlib import Path
@@ -10,12 +10,12 @@ import pandas as pd
 from sklearn.metrics import average_precision_score, f1_score, roc_auc_score
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "src"))
 from artfae_balance import EMOTIONS  # noqa: E402
 from artfae_balance.evaluate import softmax  # noqa: E402
 
-T = ROOT / "runs/final_eval/test"
-OUT = ROOT / "runs/final_eval/analysis"
+T = ROOT / "experiments/runs/final_eval/test"
+OUT = ROOT / "experiments/runs/final_eval/analysis"
 A = EMOTIONS.index("anger")
 SEEDS = [42, 43, 44, 45, 46]
 SENT = {"positive": ["amusement", "awe", "contentment", "excitement"],

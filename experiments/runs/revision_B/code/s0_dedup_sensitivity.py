@@ -5,7 +5,7 @@ reproduction") removed. Uses only the existing saved test logits; no model is ru
 Identical procedure to scripts/final_eval_v2.py `test`: T per seed fitted on val, prior correction from val,
 seed-averaged ensembles, paired bootstrap (2,000 resamples, rng seed 0, now over the reduced test set),
 Holm across the 4 comparisons per metric. The full-test values are recomputed the same way for the Δ column and
-checked against runs/final_eval_v2/test_per_seed.csv.
+checked against results/final_eval_v2/test_per_seed.csv.
 """
 import json
 
@@ -17,7 +17,7 @@ from common import OUT, ROOT, F, Sub, fmt, softmax
 
 def test_logits(m, s):
     pat = F.MODELS[m][2]
-    p = str(pat).format(s=s) if pat else ROOT / f"runs/final_eval_v2/test/{m}_s{s}_test_logits.npy"
+    p = str(pat).format(s=s) if pat else ROOT / f"results/final_eval_v2/test/{m}_s{s}_test_logits.npy"
     return np.load(p).astype(np.float64)
 
 
@@ -30,7 +30,7 @@ def main():
     tv, tt = F.Targets(F.VAL_CSV), F.Targets(F.TEST_CSV)
     vl = F.val_logits_all(tv)
     subsets = {"full": tt, "dedup": Sub(tt, keep)}
-    ref = pd.read_csv(ROOT / "runs/final_eval_v2/test_per_seed.csv")
+    ref = pd.read_csv(ROOT / "results/final_eval_v2/test_per_seed.csv")
 
     rows, ens_p = [], {}
     for m in F.MODELS:
@@ -76,7 +76,7 @@ def main():
             for cname, ph in zip(res, F.holm([res[c][mt]["p"] for c in res])):
                 res[cname][mt]["p_holm"] = float(ph)
         boot[name] = res
-    stored = json.loads((ROOT / "runs/final_eval_v2/bootstrap.json").read_text())
+    stored = json.loads((ROOT / "results/final_eval_v2/bootstrap.json").read_text())
     for c in stored:
         for mt in F.BOOT_METRICS:
             assert abs(stored[c][mt]["diff"] - boot["full"][c][mt]["diff"]) < 1e-12

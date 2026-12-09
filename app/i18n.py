@@ -190,9 +190,9 @@ STRINGS = {
             "image and their probabilities are averaged. Both use checkpoints selected by validation soft "
             "cross-entropy.\n\n"
             "- **Emotion distribution (L/14 R1), the default:** the paper's recommended model, "
-            "`runs/revision_B/step1/R1_s42–46`. The prior correction is optional (off by default).\n"
+            "`experiments/runs/revision_B/step1/R1_s42–46`. The prior correction is optional (off by default).\n"
             "- **Rare-emotion sensitivity (L/14 R3):** balanced sampler + presence head (λ = 0.3), "
-            "`runs/revision_B/step1/R3_s42–46`. Raw outputs, no prior correction."),
+            "`experiments/runs/revision_B/step1/R3_s42–46`. Raw outputs, no prior correction."),
         "about_holdout_h": "Fresh holdout results (pre-registered, evaluated once)",
         "about_holdout_note": "{n:,} ArtEmis artworks never used for training or selection; mean ± SD over 5 seeds, raw outputs. Soft CE measures how well the whole vote distribution is predicted (lower is better).",
         "col_softce": "Soft CE",
@@ -563,9 +563,9 @@ STRINGS = {
         "about_models": (
             "本展示提供兩種模型，皆以**種子集成**方式運行：五個訓練種子（42–46）的模型都會處理每張圖像，再平均其機率。"
             "兩者的檢查點皆依驗證集軟交叉熵挑選。\n\n"
-            "- **情緒分布（L/14 R1，預設）：**論文建議的模型，`runs/revision_B/step1/R1_s42–46`。先驗校正為選用"
+            "- **情緒分布（L/14 R1，預設）：**論文建議的模型，`experiments/runs/revision_B/step1/R1_s42–46`。先驗校正為選用"
             "（預設關閉）。\n"
-            "- **少見情緒敏感度（L/14 R3）：**平衡取樣＋存在判斷頭（λ = 0.3），`runs/revision_B/step1/R3_s42–46`。"
+            "- **少見情緒敏感度（L/14 R3）：**平衡取樣＋存在判斷頭（λ = 0.3），`experiments/runs/revision_B/step1/R3_s42–46`。"
             "直接輸出，不使用先驗校正。"),
         "about_holdout_h": "新保留集結果（預先登錄，僅評估一次）",
         "about_holdout_note": "{n:,} 件從未用於訓練或挑選的 ArtEmis 作品；數值為 5 個種子的平均 ± 標準差（未校正輸出）。軟交叉熵衡量整體投票分布的預測準確度（越低越好）。",

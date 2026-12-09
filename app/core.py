@@ -3,8 +3,8 @@
 Imported by inference.py (full mode, with torch/CLIP) and by gallery.py (gallery mode, precomputed results only).
 Nothing here may import torch, transformers or CLIP.
 
-Layout: the repository (app/, src/artfae/, artfae_balance/) and the artfae_demo bundle (artfae_demo/app/,
-artfae_demo/src/artfae/, artfae_demo/artfae_balance/) have the same shape, so the research modules are found
+Layout: the repository (app/, src/artfae/, src/artfae_balance/) and the artfae_demo bundle (artfae_demo/app/,
+artfae_demo/src/artfae/, artfae_demo/src/artfae_balance/) have the same shape, so the research modules are found
 relative to this file in both.
 """
 import io
@@ -44,8 +44,8 @@ APP_VERSION = "1.4.0"                 # shown beside every result and written in
 # proportions are within this many percentage points (0.05 = 5 points), compared on the unrounded values.
 DISPERSED_MAX_GAP = 0.05
 MODEL_INFO = {  # what each demo model is, for the JSON record
-    "r1": {"name": "Emotion distribution (L/14 R1)", "checkpoints": "runs/revision_B/step1/R1_s{42..46} (softCE-selected)"},
-    "r3": {"name": "Rare-emotion sensitivity (L/14 R3)", "checkpoints": "runs/revision_B/step1/R3_s{42..46} (softCE-selected)"},
+    "r1": {"name": "Emotion distribution (L/14 R1)", "checkpoints": "experiments/runs/revision_B/step1/R1_s{42..46} (softCE-selected)"},
+    "r3": {"name": "Rare-emotion sensitivity (L/14 R3)", "checkpoints": "experiments/runs/revision_B/step1/R3_s{42..46} (softCE-selected)"},
 }
 SENTIMENT = {"amusement": "positive", "awe": "positive", "contentment": "positive", "excitement": "positive",
              "anger": "negative", "disgust": "negative", "fear": "negative", "sadness": "negative",

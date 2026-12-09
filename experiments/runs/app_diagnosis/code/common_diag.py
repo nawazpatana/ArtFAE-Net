@@ -12,11 +12,12 @@ import pandas as pd
 import torch
 from torch import nn
 
-ROOT = Path(__file__).resolve().parents[3]
-OUT = ROOT / "runs/app_diagnosis"
+ROOT = Path(__file__).resolve().parents[4]
+OUT = ROOT / "experiments/runs/app_diagnosis"
 for p in (ROOT, ROOT / "src", ROOT / "app"):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
+from artfae_balance.paths import moved  # noqa: E402  (frozen records keep pre-2026-12-09 paths)
 
 from artfae.features.aesthetic import NAMES, normalize  # noqa: E402
 from artfae.models.network import ArtFAENet  # noqa: E402
@@ -28,7 +29,7 @@ EPS = 1e-12
 VAL_CSV = ROOT / "data/artemis_balanced/val.csv"
 TRAIN_CSV = ROOT / "data/artemis_balanced/train.csv"
 VAL_FEAT = ROOT / "features_l14/val"
-SEL = json.loads((ROOT / "runs/final_selection_v3.txt").read_text())
+SEL = json.loads((ROOT / "results/final_selection_v3.txt").read_text())
 PRI = json.loads((ROOT / "app/assets/priors.json").read_text())
 DELTA = np.asarray(PRI["delta"], np.float64)
 
@@ -50,7 +51,7 @@ def sha(p):
     return h.hexdigest()
 
 
-class Probe(nn.Module):  # == runs/revision_B/code/common.Probe
+class Probe(nn.Module):  # == experiments/runs/revision_B/code/common.Probe
     def __init__(self, d):
         super().__init__()
         self.head = nn.Linear(d["visual_dim"], 9)
@@ -60,8 +61,8 @@ class Probe(nn.Module):  # == runs/revision_B/code/common.Probe
 
 
 def load_run(run, dev):
-    """Same branches as runs/revision_B/code/eval_holdout.load_run (R1 / R3 / probe / existing runs)."""
-    ck = torch.load(ROOT / run / "best.pt", map_location="cpu", weights_only=False)
+    """Same branches as experiments/runs/revision_B/code/eval_holdout.load_run (R1 / R3 / probe / existing runs)."""
+    ck = torch.load(ROOT / moved(run) / "best.pt", map_location="cpu", weights_only=False)
     cfg = ck["config"]
     if "condition" in cfg:
         c, d, arch = cfg["condition"], cfg["dims"], cfg["architecture"]
@@ -74,7 +75,7 @@ def load_run(run, dev):
         else:
             raise ValueError(c)
     else:
-        d = json.loads((ROOT / run / "dims.json").read_text())
+        d = json.loads((ROOT / moved(run) / "dims.json").read_text())
         model = build_model(d, cfg["architecture"], presence=cfg["lambda_present"] > 0)
     model.load_state_dict(ck["model"], strict=True)
     assert ck["emotions"] == EMOTIONS, run

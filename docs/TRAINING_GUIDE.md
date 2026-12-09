@@ -1,6 +1,6 @@
 # Reproduction and booking-aware training
 
-For interactive use in VS Code, open [notebooks/ArtFAE_Training_and_Improvement.ipynb](notebooks/ArtFAE_Training_and_Improvement.ipynb). It covers training, controlled improvement trials, seed comparisons, ablations, checkpoint resume, and visual inspection. Start with the instructions in [notebooks/README.md](notebooks/README.md); expensive execution switches default to preview mode.
+For interactive use in VS Code, open [notebooks/07_ArtFAE_Training_and_Improvement.ipynb](notebooks/07_ArtFAE_Training_and_Improvement.ipynb). It covers training, controlled improvement trials, seed comparisons, ablations, checkpoint resume, and visual inspection. Start with the instructions in [notebooks/README.md](notebooks/README.md); expensive execution switches default to preview mode.
 
 Use the existing `/workspace/.venv/bin/python`. PyTorch/CUDA were not upgraded. `docs/phase0/environment.txt` captures starting versions; `docs/environment_current.txt` records the final environment. No private dataset paths are hard-coded.
 
@@ -13,22 +13,22 @@ Use the existing `/workspace/.venv/bin/python`. PyTorch/CUDA were not upgraded. 
 
 ```bash
 /workspace/.venv/bin/python -m unittest discover -s tests -v
-/workspace/.venv/bin/python scripts/artfae.py cache --output results/my_feature_cache --batch-size 32
-/workspace/.venv/bin/python scripts/artfae.py train --cache results/my_feature_cache --config configs/B3.yaml --output results/b3_seed42
-/workspace/.venv/bin/python scripts/artfae.py train --cache results/my_feature_cache --config configs/B4.yaml --output results/b4_seed42
-/workspace/.venv/bin/python scripts/artfae.py train --cache results/my_feature_cache --config configs/B5.yaml --output results/b5_seed42
-/workspace/.venv/bin/python scripts/artfae.py train --cache results/my_feature_cache --config configs/m1.yaml --output results/m1_seed42
+/workspace/.venv/bin/python scripts/artfae_cli.py cache --output results/my_feature_cache --batch-size 32
+/workspace/.venv/bin/python scripts/artfae_cli.py train --cache results/my_feature_cache --config configs/B3.yaml --output results/b3_seed42
+/workspace/.venv/bin/python scripts/artfae_cli.py train --cache results/my_feature_cache --config configs/B4.yaml --output results/b4_seed42
+/workspace/.venv/bin/python scripts/artfae_cli.py train --cache results/my_feature_cache --config configs/B5.yaml --output results/b5_seed42
+/workspace/.venv/bin/python scripts/artfae_cli.py train --cache results/my_feature_cache --config configs/m1.yaml --output results/m1_seed42
 /workspace/.venv/bin/python scripts/train_resnet.py --output results/b1_seed42 --freeze-backbone
 ```
 
-For GPU commands, supply the actual approved interval, with timezone offsets, to `--booking-start` and `--booking-end`, and set `--device cuda`. The user supplied October 23 and two full booking days. Using the client timezone Asia/Taipei, the recorded interval is `2026-10-23T00:00:00+08:00` through `2026-10-25T00:00:00+08:00`; see `configs/shoal_booking.yaml`. Idle GPU memory does not authorize use.
+For GPU commands, supply the actual approved interval, with timezone offsets, to `--booking-start` and `--booking-end`, and set `--device cuda`. The user supplied October 23 and two full booking days. Using the client timezone Asia/Taipei, the recorded interval is `2026-10-23T00:00:00+08:00` through `2026-10-25T00:00:00+08:00`; see `docs/archive/shoal_booking.yaml`. Idle GPU memory does not authorize use.
 
 The cached trainer uses AdamW, cosine scheduling, optional CUDA autocast/GradScaler, finite-loss checks, gradient clipping with nonfinite detection, configurable accumulation, patience-based early stopping, and seed-based shard/in-shard permutations. Numerical normalizers fit only training features. Shards contain one artwork per row, preserving targets and IDs. Cached patches are retained for ECSA; global-only embeddings cannot support spatial learning.
 
 Send SIGINT (Ctrl-C) or SIGTERM for safe interruption. `last.pt` records the last complete epoch; incomplete epochs are discarded and replayed. An initial epoch-0 checkpoint is written before training begins. Output directories are unique; resume into a new one:
 
 ```bash
-/workspace/.venv/bin/python scripts/artfae.py train --cache results/my_feature_cache --config configs/m1.yaml --resume results/m1_seed42/last.pt --output results/m1_seed42_resumed
+/workspace/.venv/bin/python scripts/artfae_cli.py train --cache results/my_feature_cache --config configs/m1.yaml --resume results/m1_seed42/last.pt --output results/m1_seed42_resumed
 ```
 
 Keep the config and cache identical on resume; configuration drift is rejected. Checkpoints retain optimizer, scheduler, scaler, CPU and initialized CUDA torch RNG, model configuration, class order, backbone ID, training normalizer, epoch, history, and selection state. Exact bitwise CUDA resume is not yet validated; do not claim it. Per-epoch peak CUDA allocation and elapsed runtime are logged by the cached trainer. Machine eviction can lose an incomplete epoch; persist checkpoints on shared storage within the booking.
@@ -52,7 +52,7 @@ During the recorded two-day booking, first run:
 
 ```bash
 /workspace/.venv/bin/python scripts/gpu_smoke.py --output results/gpu_smoke_20261023 --booking-start '2026-10-23T00:00:00+08:00' --booking-end '2026-10-25T00:00:00+08:00'
-/workspace/.venv/bin/python scripts/artfae.py train --cache results/features_clip_v1_20261022 --config configs/m1.yaml --output results/m1_seed42_20261023 --device cuda --booking-start '2026-10-23T00:00:00+08:00' --booking-end '2026-10-25T00:00:00+08:00'
+/workspace/.venv/bin/python scripts/artfae_cli.py train --cache results/features_clip_v1_20261022 --config configs/m1.yaml --output results/m1_seed42_20261023 --device cuda --booking-start '2026-10-23T00:00:00+08:00' --booking-end '2026-10-25T00:00:00+08:00'
 ```
 
 The smoke command runs frozen CLIP on four training images, three AGF/ECSA optimizer steps, and a checkpoint round trip. It rejects execution before the booking starts. Full M1 training and research ablations remain pending until this check passes inside the booking.

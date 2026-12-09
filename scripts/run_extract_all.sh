@@ -3,6 +3,7 @@
 # One log per split, every line timestamped: logs/extract_<split>.log
 set -euo pipefail
 cd "$(dirname "$0")/.."
+export PYTHONPATH="src${PYTHONPATH:+:$PYTHONPATH}"  # artfae_balance and artfae live in src/
 export HF_HUB_OFFLINE=1 PYTHONUNBUFFERED=1
 mkdir -p logs features
 for split in train val test; do

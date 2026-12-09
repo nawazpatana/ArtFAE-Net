@@ -1,10 +1,10 @@
-"""Write runs/final_selection_v3.txt from DRAFT3: fill HOLDOUT, set status final. Evaluates nothing.
+"""Write results/final_selection_v3.txt from DRAFT3: fill HOLDOUT, set status final. Evaluates nothing.
 
 Re-verifies every DRAFT3 hash, checks that the fresh-holdout features align with holdout.csv, then copies DRAFT3
 unchanged except: status, finalised_at_utc, derived_from (DRAFT3 sha256), HOLDOUT (manifest, features, output_dir,
 sha256 of holdout.csv, excluded.csv, duplicates/classification.csv and every holdout feature .npy), HOLDOUT_composition
 (from <prep>/composition.json), HOLDOUT_known_issues, and the code_sha256 entries for the holdout-stage scripts.
-Refuses if runs/final_selection_v3.txt exists or the output directory exists.
+Refuses if results/final_selection_v3.txt exists or the output directory exists.
 """
 import hashlib
 import json
@@ -16,12 +16,12 @@ import pandas as pd
 
 from common import ROOT
 
-DRAFT = ROOT / "runs/final_selection_v3_DRAFT3.txt"
-FINAL = ROOT / "runs/final_selection_v3.txt"
-PREP = "runs/revision_B/fresh_holdout"
+DRAFT = ROOT / "docs/archive/final_selection_v3_DRAFT3.txt"
+FINAL = ROOT / "results/final_selection_v3.txt"
+PREP = "experiments/runs/revision_B/fresh_holdout"
 FEAT = "features_l14_fresh_holdout"
-OUTD = "runs/final_eval_v3"
-NEW_CODE = ["runs/revision_B/code/holdout_composition.py", "runs/revision_B/code/make_selection_v3_final.py"]
+OUTD = "results/final_eval_v3"
+NEW_CODE = ["experiments/runs/revision_B/code/holdout_composition.py", "experiments/runs/revision_B/code/make_selection_v3_final.py"]
 
 
 def sha(p):

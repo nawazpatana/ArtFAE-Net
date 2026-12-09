@@ -1,5 +1,5 @@
 """Step 0a: side-by-side contact sheets for every pHash pair flagged in revision_A
-(runs/revision_A/t6_near_duplicate_cross_split.csv). Read-only on revision_A; writes runs/revision_B/duplicates/.
+(experiments/runs/revision_A/t6_near_duplicate_cross_split.csv). Read-only on revision_A; writes experiments/runs/revision_B/duplicates/.
 
 Each sheet shows the training-side image (left) and the evaluation-side image (right) at full aspect ratio,
 scaled to 520 px height, with filename, split membership and pHash Hamming distance.
@@ -9,8 +9,8 @@ from pathlib import Path
 import pandas as pd
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-ROOT = Path(__file__).resolve().parents[3]
-OUT = ROOT / "runs/revision_B/duplicates"
+ROOT = Path(__file__).resolve().parents[4]
+OUT = ROOT / "experiments/runs/revision_B/duplicates"
 H = 520
 
 
@@ -19,7 +19,7 @@ def key(p):
 
 
 def main():
-    flags = pd.read_csv(ROOT / "runs/revision_A/t6_near_duplicate_cross_split.csv")
+    flags = pd.read_csv(ROOT / "experiments/runs/revision_A/t6_near_duplicate_cross_split.csv")
     man = {"train43K": "data/artemis_balanced/train.csv", "train14K": "data/paper14k/train.csv",
            "val": "data/artemis_balanced/val.csv", "test": "data/artemis_balanced/test.csv"}
     member, path = {}, {}

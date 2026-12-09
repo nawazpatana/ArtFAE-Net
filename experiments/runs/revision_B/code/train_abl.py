@@ -4,7 +4,7 @@ Recipe = artfae_balance.train / PAPER_M1, unchanged: AdamW lr 3e-4 wd 0.01, cosi
 fp16 autocast + GradScaler, grad-clip 1.0, patience 5, the same shard-shuffled order (seed + epoch) and
 torch.manual_seed(seed) before the model is built. The one change for Phase B: the monitored quantity for
 early stopping and checkpoint selection is the selection-split soft cross-entropy (T = 1, lower is better)
-for every condition, R1 included. artfae_balance/ is imported, never modified.
+for every condition, R1 included. src/artfae_balance/ is imported, never modified.
 
 Conditions (all on CLIP L/14@336 features, 768 / 28 / 768 / 49x1024):
   R1        ArtFAENet, gated AGF + ECSA, unweighted soft CE
@@ -24,7 +24,7 @@ Follow-up conditions:
   agf_only  no_attr without ECSA: gated AGF on the global embedding only -> head
   R3        L/14 R3 with softCE selection: artfae_balance.model.build_model(presence=True) (ArtFAENetPlus +
             PresenceHead), balanced sampler (make_balanced_sampler(train csv, seed), redrawn every epoch),
-            loss = soft CE + 0.3 * PresenceBCE(train present rates); mirrors artfae_balance/train.py --sampler
+            loss = soft CE + 0.3 * PresenceBCE(train present rates); mirrors src/artfae_balance/train.py --sampler
             --lambda-present 0.3
 
 usage: python train_abl.py --step 1 --conditions R1 probe ... --seeds 42 43 44 45 46
@@ -189,7 +189,7 @@ def train_one(cond, seed, tr, va, out, dev, weights=None, extra_cfg=None):
                class_weights=None if weights is None else weights.tolist())
     w = None if weights is None else torch.as_tensor(weights, dtype=torch.float32, device=dev)
     r3 = cond == "R3"
-    if r3:  # as artfae_balance/train.py: PresenceBCE from train present rates; sampler built once, redrawn per epoch
+    if r3:  # as src/artfae_balance/train.py: PresenceBCE from train present rates; sampler built once, redrawn per epoch
         pres_loss = PresenceBCE(torch.as_tensor(tr["df"][[f"present_{e}" for e in EMOTIONS]]
                                                 .to_numpy(np.float32).mean(0))).to(dev)
         sampler = make_balanced_sampler(ROOT / cfg["train_manifest"], seed=seed)
@@ -253,7 +253,7 @@ def step1(a, dev):
     weights = bounded_vote_weights(counts, power=.25, minimum=.5, maximum=2.)
     groups = {}
     for c in a.conditions:
-        fdir = "runs/revision_B/features_l14_crop336" if c == "crop" else "features_l14"
+        fdir = "experiments/runs/revision_B/features_l14_crop336" if c == "crop" else "features_l14"
         groups.setdefault(fdir, []).append(c)
     for fdir, conds in groups.items():
         base_tr = load_rows(tr_df, ROOT / fdir / "train", np.arange(len(tr_df)), dev)
@@ -284,8 +284,8 @@ def step2(a, dev):
         if (out / "holdout_unseen_logits.npy").exists():
             print(f"skip {out}"); continue
         model = train_one("R1", s, dict(tr), dict(se), out, dev, None,
-                          {"train_manifest": "runs/revision_B/step2/split.csv role=train",
-                           "selection_split": "runs/revision_B/step2/split.csv role=select", "features": "features_l14/train"})
+                          {"train_manifest": "experiments/runs/revision_B/step2/split.csv role=train",
+                           "selection_split": "experiments/runs/revision_B/step2/split.csv role=select", "features": "features_l14/train"})
         norm = json.loads((out / "normalizer.json").read_text())
         for k, h in ho.items():
             h = dict(h); h["a"] = torch.from_numpy(normalize(h["raw_attrs"], norm)).to(dev)
@@ -297,7 +297,7 @@ def main():
     ap.add_argument("--step", type=int, choices=[1, 2], required=True)
     ap.add_argument("--conditions", nargs="+", default=CONDITIONS, choices=CONDITIONS)
     ap.add_argument("--seeds", nargs="+", type=int, default=[42, 43, 44, 45, 46])
-    ap.add_argument("--out-subdir", default="step1", help="run directory under runs/revision_B")
+    ap.add_argument("--out-subdir", default="step1", help="run directory under experiments/runs/revision_B")
     a = ap.parse_args()
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     (step1 if a.step == 1 else step2)(a, dev)

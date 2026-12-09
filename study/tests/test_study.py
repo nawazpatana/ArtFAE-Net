@@ -34,7 +34,7 @@ def db(tmp_path, monkeypatch):
 
 # ---------------------------------------------------------------- data integrity
 def test_label_order_and_names():
-    sys.path.insert(0, str(ROOT))
+    sys.path.insert(0, str(ROOT / "src"))
     from artfae_balance import EMOTIONS as E
     import i18n
     assert EMOTIONS == list(E) == OUT["meta"]["emotions"]

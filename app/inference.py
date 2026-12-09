@@ -1,9 +1,9 @@
 """ArtFAE-Net inference for the demo: two L/14 seed ensembles, both selected by min val soft CE.
 
-  mode "r1"  Emotion distribution (default): L/14 R1, runs/revision_B/step1/R1_s42-46 (paper's recommended
+  mode "r1"  Emotion distribution (default): L/14 R1, experiments/runs/revision_B/step1/R1_s42-46 (paper's recommended
              model). Optional prior correction logits + log(val_prior) - log(train_prior), off by default.
   mode "r3"  Rare-emotion sensitivity: L/14 R3 (balanced sampler + presence head, lambda 0.3),
-             runs/revision_B/step1/R3_s42-46. Raw logits only; the prior correction is not available here.
+             experiments/runs/revision_B/step1/R3_s42-46. Raw logits only; the prior correction is not available here.
 
 Pure functions, no Streamlit. Per image, exactly as features_l14:
   1. artfae_balance.extract_features.load_image  (JPEG draft 512 px, exif_transpose, MAX_IMAGE_PIXELS=None)
@@ -100,7 +100,7 @@ def load_engine(assets=ASSETS, device=None, vision_only=False) -> Engine:
 
 
 def load_model(d: Path, mode: str, dev):
-    """One seed, built as runs/revision_B/code/common.build: R1 = paper ArtFAENet, R3 = + PresenceHead."""
+    """One seed, built as experiments/runs/revision_B/code/common.build: R1 = paper ArtFAENet, R3 = + PresenceHead."""
     ck = torch.load(d / "best.pt", map_location="cpu", weights_only=False)
     cfg, dims = ck["config"], json.loads((d / "dims.json").read_text())
     assert ck["emotions"] == EMOTIONS and cfg["condition"] == {"r1": "R1", "r3": "R3"}[mode], d

@@ -4,7 +4,8 @@
 # whole-image attributes + describe() text. Run only after holdout.csv is frozen and hashed in the final selection.
 # usage: bash extract_holdout_features.sh [PREP_DIR] [OUT_DIR]
 set -euo pipefail
-cd "$(dirname "$0")/../../.."
+cd "$(dirname "$0")/../../../.."
+export PYTHONPATH="src${PYTHONPATH:+:$PYTHONPATH}"  # artfae_balance and artfae live in src/
 PREP=${1:-runs/revision_B/fresh_holdout}
 OUTD=${2:-features_l14_fresh_holdout}
 export HF_HUB_OFFLINE=1 PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1

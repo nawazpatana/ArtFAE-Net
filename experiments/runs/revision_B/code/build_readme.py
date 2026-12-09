@@ -1,4 +1,4 @@
-"""Assemble runs/revision_B/README.md (duplicate classification table + all step tables)."""
+"""Assemble experiments/runs/revision_B/README.md (duplicate classification table + all step tables)."""
 import pandas as pd
 from common import OUT
 
@@ -19,7 +19,7 @@ for _, r in c.iterrows():
 head = """# Revision Phase B: distribution prediction as the primary task
 
 Generated 2026-11-03. Val only, except Step 0b, which re-reads the existing saved test logits for the requested
-deduplication sensitivity analysis (no model run, nothing tuned). runs/final_eval* and runs/revision_A are
+deduplication sensitivity analysis (no model run, nothing tuned). experiments/runs/final_eval* and experiments/runs/revision_A are
 unchanged (revision_A/code/verify_untouched.py: 106 hashed artifacts match, no modified files). No
 pre-registration written.
 

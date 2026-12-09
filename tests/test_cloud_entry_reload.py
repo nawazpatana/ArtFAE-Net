@@ -92,7 +92,7 @@ print("CAPTION", any(c.value == "Pulled constant" for c in at.caption))
 
 @pytest.fixture
 def app_copy(tmp_path):
-    for d in ("app", "streamlit_cloud", "artfae_balance"):
+    for d in ("app", "streamlit_cloud"):
         # never secrets.toml: pytest keeps its temporary folders after the run, so an API key would stay behind
         shutil.copytree(ROOT / d, tmp_path / d, ignore=shutil.ignore_patterns("__pycache__", "assets", "secrets.toml"))
     (tmp_path / "app" / "assets").symlink_to(ROOT / "app" / "assets")

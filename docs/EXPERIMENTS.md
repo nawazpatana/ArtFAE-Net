@@ -37,7 +37,7 @@ These are exploratory validation intervals after model selection, with one seed 
 
 B1 full-backbone fine-tuning; booking-time CUDA smoke; full M1; controlled AGF/ECSA/branch and numerical-group ablations; stable-M1 evidence evaluation across a documented validation subset; optional M2 objective design/training; actual locked-protocol held-out testing; final trained M1 explanation demonstration. B3/B4/B5 seed replications are now complete, as recorded below. No paper-quality faithfulness or generalization conclusion is claimed.
 
-The user booked two full days beginning October 23, 2026. Client timezone Asia/Taipei gives the recorded interval October 23 00:00 through October 25 00:00 (UTC+8). `configs/shoal_booking.yaml` records this interpretation. Full M1 is deferred until that interval; commands are in `TRAINING_GUIDE.md`.
+The user booked two full days beginning October 23, 2026. Client timezone Asia/Taipei gives the recorded interval October 23 00:00 through October 25 00:00 (UTC+8). `docs/archive/shoal_booking.yaml` records this interpretation. Full M1 is deferred until that interval; commands are in `TRAINING_GUIDE.md`.
 
 ## Completed continuation
 

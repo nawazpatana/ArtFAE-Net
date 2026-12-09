@@ -5,10 +5,11 @@ from pathlib import Path
 
 import numpy as np
 
-ROOT = Path(__file__).resolve().parents[3]
-OUT = ROOT / "runs/revision_B"
+ROOT = Path(__file__).resolve().parents[4]
+OUT = ROOT / "experiments/runs/revision_B"
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "src"))
+from artfae_balance.paths import moved  # noqa: E402,F401  (frozen records keep pre-2026-12-09 paths)
 
 _spec = importlib.util.spec_from_file_location("final_eval_v2", ROOT / "scripts/final_eval_v2.py")
 F = importlib.util.module_from_spec(_spec)

@@ -13,7 +13,7 @@ if [ -n "$(git status --porcelain -- app artfae_demo)" ]; then
   exit 1
 fi
 STAGE=$(mktemp -d)/artfae_demo
-mkdir -p "$STAGE"/{app,artfae_balance,src/artfae/features,src/artfae/models,tests,.streamlit}
+mkdir -p "$STAGE"/{app,src/artfae_balance,src/artfae/features,src/artfae/models,tests,.streamlit}
 cp app/{streamlit_app.py,inference.py,core.py,gallery.py,visual.py,iconography.py,precompute_gallery.py,precompute_visual.py,build_aesthetic_percentiles.py,build_text_embeddings.py,build_iconclass_subjects.py,verify_cloud_live.py,i18n.py,ui.py,README.md,requirements.txt,build_assets.py,package.sh} "$STAGE/app/"
 cp -r app/assets "$STAGE/app/"
 rm -f "$STAGE/app/assets/wikiart_index.npz"  # gitignored, built locally (scripts/build_wikiart_index.py)
@@ -24,7 +24,7 @@ cp app/requirements.txt "$STAGE/"
     '> with this snapshot. Extract it in a separate folder.**' '' "Built from commit $(git rev-parse --short HEAD) on $(date -u +%Y-%m-%d)." ''
   cat app/README.md; } > "$STAGE/README.md"
 cp "$STAGE/README.md" "$STAGE/app/README.md"
-cp artfae_balance/{__init__.py,model.py,heads.py,extract_features.py} "$STAGE/artfae_balance/"
+cp src/artfae_balance/{__init__.py,model.py,heads.py,extract_features.py} "$STAGE/src/artfae_balance/"
 cp src/artfae/__init__.py "$STAGE/src/artfae/"
 cp src/artfae/features/{__init__.py,aesthetic.py} "$STAGE/src/artfae/features/"
 cp src/artfae/models/{__init__.py,network.py} "$STAGE/src/artfae/models/"

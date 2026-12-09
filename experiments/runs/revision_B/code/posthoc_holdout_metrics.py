@@ -1,10 +1,10 @@
 """NOT PRE-REGISTERED. Descriptive metrics requested after the Phase C holdout evaluation (2026-11-04).
 
-Reads only the per-run holdout logits saved by eval_holdout.py in runs/final_eval_v3 (no model is loaded or rerun)
+Reads only the per-run holdout logits saved by eval_holdout.py in results/final_eval_v3 (no model is loaded or rerun)
 and the frozen holdout manifest. Uses existing definitions: artfae_balance.evaluate.evaluate (accuracy, balanced
 accuracy and per-class F1 on unique-top artworks; anger presence AUROC on all artworks) and the softCE/KL formulas of
 eval_holdout.stat_vec (EPS 1e-12), split by unique-top vs tied artworks. Per seed; reported as mean ± seed SD.
-No bootstrap, no tests. Writes runs/final_eval_v3_posthoc/ (create-once).
+No bootstrap, no tests. Writes results/final_eval_v3_posthoc/ (create-once).
 """
 import json
 import sys
@@ -13,19 +13,19 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from common import EMOTIONS, EPS, ROOT, F, softmax
+from common import EMOTIONS, EPS, ROOT, F, moved, softmax
 
 from artfae_balance.evaluate import evaluate  # noqa: E402
 
-SEL = ROOT / "runs/final_selection_v3.txt"
-IN = ROOT / "runs/final_eval_v3"
-OUT = ROOT / "runs/final_eval_v3_posthoc"
+SEL = ROOT / "results/final_selection_v3.txt"
+IN = ROOT / "results/final_eval_v3"
+OUT = ROOT / "results/final_eval_v3_posthoc"
 
 
 def main():
     sel = json.loads(SEL.read_text())
     OUT.mkdir(parents=True, exist_ok=False)
-    man = ROOT / sel["HOLDOUT"]["manifest"]
+    man = ROOT / moved(sel["HOLDOUT"]["manifest"])
     tg = F.Targets(man)
     u, t = tg.uniq, ~tg.uniq
     rows = []

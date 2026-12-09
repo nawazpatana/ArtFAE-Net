@@ -3,10 +3,10 @@ import io, json, sys, types, traceback
 from pathlib import Path
 import numpy as np
 import transformers  # noqa: F401  (import before the pytest stub)
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[4]
 sys.modules["pytest"] = types.SimpleNamespace(fixture=lambda **k: (lambda f: f),
                                               mark=types.SimpleNamespace(parametrize=lambda *a, **k: (lambda f: f), skipif=lambda *a, **k: (lambda f: f)))
-sys.path[:0] = [str(ROOT / "tests"), str(ROOT / "runs/app_diagnosis/code")]
+sys.path[:0] = [str(ROOT / "tests"), str(ROOT / "experiments/runs/app_diagnosis/code")]
 import test_inference as T  # noqa: E402
 from common_diag import EMOTIONS  # noqa: E402
 eng = T.inf.load_engine()
@@ -19,7 +19,7 @@ for name, call in [("test_description_table_is_complete", T.test_description_tab
         call(); print("PASS", name, flush=True)
     except Exception:
         print("FAIL", name); traceback.print_exc()
-R = json.load(open(ROOT / "runs/app_diagnosis/s245_images.json"))
+R = json.load(open(ROOT / "experiments/runs/app_diagnosis/s245_images.json"))
 for r in R:
     out = T.inf.predict(eng, T.inf.load_image(io.BytesIO((ROOT / r["image_path"]).read_bytes())))
     before = np.array([r["presence_all"][e] for e in EMOTIONS])

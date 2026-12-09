@@ -10,7 +10,7 @@ import pandas as pd
 import torch
 from PIL import Image, ImageFilter
 
-from common_diag import (EMOTIONS, MODELS, NAMES, OUT, ROOT, forward_set, load_set, soft_ce, ensemble, val_df,
+from common_diag import (moved, EMOTIONS, MODELS, NAMES, OUT, ROOT, forward_set, load_set, soft_ce, ensemble, val_df,
                          val_features)
 import inference as inf  # app/inference.py
 
@@ -124,10 +124,10 @@ for kind, ident in [("val", r) for r in VAL_ROWS] + [("synthetic", k) for k in s
         lo = []
         for key in ("R3_MF1", "R3", "R1", "PROBE"):
             for (run, *_), z in zip(sets[key], raws[key][0]):
-                lo.append(float(np.abs(np.load(ROOT / run / "val_logits.npy")[ident] - z).max()))
+                lo.append(float(np.abs(np.load(ROOT / moved(run) / "val_logits.npy")[ident] - z).max()))
         rec["step4"]["logits_vs_saved_val_logits_max_abs_diff_all_20_runs"] = max(lo)
         rec["step4"]["app_raw_logits_vs_saved_R3_MF1_max_abs_diff"] = float(max(
-            np.abs(np.load(ROOT / f"runs/L14_R3_lam0.3_s{s}/val_logits.npy")[ident] - app["raw_logits"][j]).max()
+            np.abs(np.load(ROOT / f"experiments/runs/L14_R3_lam0.3_s{s}/val_logits.npy")[ident] - app["raw_logits"][j]).max()
             for j, s in enumerate(inf.SEEDS)))
     # anger mass bookkeeping
     an = {m: probs[m]["anger"] if isinstance(probs[m], dict) else float(probs[m][4]) for m in probs}

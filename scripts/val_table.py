@@ -1,10 +1,10 @@
-"""Stage table from runs/<run>/val_report.json (artfae_balance.evaluate output on val.csv).
+"""Stage table from experiments/runs/<run>/val_report.json (artfae_balance.evaluate output on val.csv).
 
 Calibrated columns: one temperature T per run, fit on the val logits to minimise val soft CE
 (all artworks), then softCE/Brier recomputed on softmax(logits / T). T is fit and scored on the
 same val split, so the calibrated columns are in-sample; argmax metrics do not depend on T.
 
-usage: python scripts/val_table.py runs/m1_paper runs/R1_s42 ...
+usage: python scripts/val_table.py experiments/runs/m1_paper experiments/runs/R1_s42 ...
 """
 import json
 import sys
@@ -14,7 +14,7 @@ import numpy as np
 import pandas as pd
 from scipy.optimize import minimize_scalar
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from artfae_balance import EMOTIONS  # noqa: E402
 from artfae_balance.evaluate import softmax  # noqa: E402
 

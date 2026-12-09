@@ -13,7 +13,7 @@ What it does
      multi-hot columns (for an auxiliary head) and a per-artwork sampler weight.
 
 Usage (from VS Code terminal, after unzipping the archives):
-  python build_balanced_artemis.py \
+  python scripts/build_balanced_artemis.py \
       --annotations path/to/artemis_dataset_release_v0.csv \
       --images path/to/wikiart \
       --out data/artemis_balanced \

@@ -6,7 +6,7 @@ Per stratum (unique-top emotion, or tie; isclose atol 1e-5 on vote counts):
   v1, v2      artworks in each 20K subset
   rate        = count / N (inclusion rate); enrichment = share in subset / share in population
   v1 kept     fraction of v1 artworks of the stratum that are also in v2; v2 from v1 = fraction of v2 from v1
-Writes runs/revision_B/v2_inclusion_rates.csv and .md.
+Writes experiments/runs/revision_B/v2_inclusion_rates.csv and .md.
 """
 import sys
 from pathlib import Path

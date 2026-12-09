@@ -3,7 +3,7 @@ from pathlib import Path
 import json,hashlib,csv
 import numpy as np
 import pandas as pd
-W=Path(__file__).resolve().parents[1];O=W/'remaining_experiments';P=json.loads((O/'protocol.json').read_text());A=json.loads((O/'faithfulness_summary.json').read_text());B=json.loads((O/'permutation/summary.json').read_text());S=pd.read_csv(O/'validation_subset.csv');V=pd.read_csv(W/'data/artemis_balanced/val.csv');x=np.array(P['mask_fractions']);weights=np.array([x[1]-x[0],x[2]-x[0],x[3]-x[1],x[3]-x[2]])/(2*(x[-1]-x[0]));auc=[]
+W=Path(__file__).resolve().parents[2];O=W/'experiments/remaining_experiments';P=json.loads((O/'protocol.json').read_text());A=json.loads((O/'faithfulness_summary.json').read_text());B=json.loads((O/'permutation/summary.json').read_text());S=pd.read_csv(O/'validation_subset.csv');V=pd.read_csv(W/'data/artemis_balanced/val.csv');x=np.array(P['mask_fractions']);weights=np.array([x[1]-x[0],x[2]-x[0],x[3]-x[1],x[3]-x[2]])/(2*(x[-1]-x[0]));auc=[]
 assert A['artworks']==200 and A['run']['status']=='complete'
 assert len(list((O/'faithfulness').glob('artwork_*.npz')))==200
 for i in S.validation_row:
