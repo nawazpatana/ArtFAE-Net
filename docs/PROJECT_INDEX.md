@@ -7,7 +7,8 @@ Maps every folder to the claim of the paper it supports, and keeps the provenanc
 The full old → new list is in [`path_changes_2026-12-09.md`](path_changes_2026-12-09.md). The `final_selection*.txt`
 files record exact relative paths and SHA-256 hashes, written before the change: they were not edited (the
 pre-registered `results/final_selection_v3.txt` is byte-identical). Read their `runs/...` paths through
-`artfae_balance.paths.moved()`. **Do not move or rename anything else listed here** without the same care.
+`artfae_balance.paths.moved()`. The pinned and archived code is byte-identical to the registered versions (check:
+`tests/test_prereg_hashes.py`, tag `prereg-code`); run it in the view made by `scripts/old_layout_view.py`. **Do not move or rename anything else listed here** without the same care.
 
 Paper: `paper/main.tex`, built with `tectonic` (TeX packages cached in `~/.cache/Tectonic`). Tables come from `paper/make_tables.py`, figures 1–5 from `paper/make_figures.py`, figure 6 from `paper/posthoc/attention_figure.py`, and `\val{}` numbers from `paper/check_claims.py` (which writes `paper/numbers.tex`). Python: `/workspace/.venv` (use `HF_HUB_OFFLINE=1`; CLIP weights are in `~/.cache/huggingface`).
 

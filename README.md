@@ -69,8 +69,8 @@ pip install -e .        # installs src/artfae and src/artfae_balance (torch, tra
 pip install pytest      # for the app tests
 ```
 
-Without `pip install -e .`, put `src/` on the path: the shell scripts in `scripts/` export `PYTHONPATH=src`, and the
-Python scripts add it themselves.
+Without `pip install -e .`, put `src/` on the path (`export PYTHONPATH=src`). The archived and pre-registered code
+expects the layout from before 2026-12-09; run it as described in [Running the archived code](#running-the-archived-code).
 
 ## Data
 
@@ -79,23 +79,55 @@ covered by the MIT licence. Where to put them, and what the code builds from the
 
 ## How to reproduce
 
-1. **Dataset cleaning and balancing**: `python scripts/build_balanced_artemis.py …` writes
-   `data/artemis_balanced/{train,val,test}.csv` (`src/artfae_balance/data.py` reads them).
-2. **Frozen CLIP features**: `scripts/run_extract_l14.sh` (L/14@336), and
-   `experiments/runs/revision_B/code/extract_holdout_features.sh` for the holdout.
-3. **Controlled ablations on validation**: `experiments/runs/revision_B/code/train_abl.py --step 1 --conditions R1
-   probe … --seeds 42 43 44 45 46`. Checkpoints are selected by validation softCE.
-4. **Fresh holdout**: `experiments/runs/revision_B/code/build_fresh_holdout.py` (deduplicated against every
-   previously used artwork with `phash.py`).
-5. **Pre-registered evaluation**: `experiments/runs/revision_B/code/eval_holdout.py --selection
-   results/final_selection_v3.txt …`, then `posthoc_holdout_metrics.py`. Outputs: `results/final_eval_v3/` and
-   `results/final_eval_v3_posthoc/`.
+The pipeline below is the code that produced the paper's results. It is kept byte-identical to what the
+pre-registration pins (see [below](#running-the-archived-code)), so it runs in an old-layout view of the repository:
 
-The hashes in `results/final_selection_v3.txt` and `experiments/runs/final_selection*.txt` record the exact files
-used. These records predate the layout change and keep their `runs/…` paths; the code reads them through
-`artfae_balance.paths.moved()`. Checkpoints (`*.pt`), features (`*.npy`/`*.npz`) and logits are not in the
-repository. **Training checkpoints will be released on Hugging Face.** The exception is the demo's ten small heads
-(R1 and R3, seeds 42–46, 30.6 MB in `app/assets/models/`), which the online demo needs.
+```bash
+python scripts/old_layout_view.py /tmp/artfae_old_layout && cd /tmp/artfae_old_layout
+```
+
+Then, from that folder (paths as they were before 2026-12-09):
+
+1. **Dataset cleaning and balancing**: `python build_balanced_artemis.py …` writes
+   `data/artemis_balanced/{train,val,test}.csv` (`artfae_balance/data.py` reads them).
+2. **Frozen CLIP features**: `scripts/run_extract_l14.sh` (L/14@336), and
+   `runs/revision_B/code/extract_holdout_features.sh` for the holdout.
+3. **Controlled ablations on validation**: `python runs/revision_B/code/train_abl.py --step 1 --conditions R1
+   probe … --seeds 42 43 44 45 46`. Checkpoints are selected by validation softCE.
+4. **Fresh holdout**: `python runs/revision_B/code/build_fresh_holdout.py` (deduplicated against every previously
+   used artwork with `phash.py`).
+5. **Pre-registered evaluation**: `python runs/revision_B/code/eval_holdout.py --selection runs/final_selection_v3.txt
+   …`, then `posthoc_holdout_metrics.py`. Outputs: `runs/final_eval_v3/` and `runs/final_eval_v3_posthoc/`, which
+   are `results/final_eval_v3/` and `results/final_eval_v3_posthoc/` in the repository.
+
+Checkpoints (`*.pt`), features (`*.npy`/`*.npz`) and logits are not in the repository. **Training checkpoints will be
+released on Hugging Face.** The exception is the demo's ten small heads (R1 and R3, seeds 42–46, 30.6 MB in
+`app/assets/models/`), which the online demo needs.
+
+### Running the archived code
+
+`results/final_selection_v3.txt` (the pre-registration) and the earlier `experiments/runs/final_selection*.txt` record
+the SHA-256 of the code, checkpoints, manifests and features they used, under the paths of the time (`runs/…`,
+`artfae_balance/…`, `build_balanced_artemis.py`). To keep those hashes valid after the layout change of 2026-12-09:
+
+- The pinned code (40 files) and the rest of the archived code (`experiments/runs/*/code/`,
+  `experiments/remaining_experiments/*.py|*.sh`) are byte-identical to what was registered.
+  `tests/test_prereg_hashes.py` checks that every pinned file present matches (code: all of it), and the git tag
+  `prereg-code` (commit `45ee5a8`) holds the same files at their old paths.
+- That code still expects the old layout. `scripts/old_layout_view.py <folder>` builds it outside the repository:
+  symlinks to the data and results, and real copies of the code folders (the scripts locate the repository root
+  through `Path(__file__).resolve()`, which follows symlinks). Run the archived code from inside that folder, e.g.
+
+  ```bash
+  python scripts/old_layout_view.py /tmp/artfae_old_layout
+  cd /tmp/artfae_old_layout && python runs/revision_A/code/verify_untouched.py
+  ```
+
+  Data and results are symlinked, so a script that rewrites an existing output changes the repository, as it did
+  in the old layout. New files written next to copied code stay in the view.
+- Code outside the archive (the app, `src/artfae_balance/paths.py`, the tests) reads the frozen records through
+  `artfae_balance.paths.moved()`, which maps an old path to its current place. The full list of moves:
+  [`docs/path_changes_2026-12-09.md`](docs/path_changes_2026-12-09.md).
 
 ## How to run the app
 

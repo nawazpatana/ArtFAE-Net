@@ -19,6 +19,8 @@ MOVES = (
     ("runs/final_selection_v3_DRAFT3.txt", "docs/archive/final_selection_v3_DRAFT3.txt"),
     ("runs", "experiments/runs"),
     ("remaining_experiments", "experiments/remaining_experiments"),
+    ("artfae_balance", "src/artfae_balance"),
+    ("build_balanced_artemis.py", "scripts/build_balanced_artemis.py"),
 )
 
 

@@ -43,6 +43,15 @@ old spelling. Code resolves them with `artfae_balance.paths.moved()` (old → ne
 `tests/test_layout.py` checks that every registered checkpoint matches its hash at its new place. The same holds
 for logs, CSV/JSON outputs and generated reports under `experiments/` and `results/`.
 
+## Archived and pre-registered code is unchanged
+
+The code pinned by the selection files (40 files, e.g. `experiments/runs/revision_B/code/eval_holdout.py`,
+`src/artfae_balance/train.py`, `scripts/final_eval_v2.py`, `scripts/build_balanced_artemis.py`) and the rest of the
+archived code (`experiments/runs/*/code/`, `experiments/remaining_experiments/*.py|*.sh`) are byte-identical to the
+registered versions, so their paths inside still read `runs/…`. Run them in the view built by
+`scripts/old_layout_view.py`. `tests/test_prereg_hashes.py` checks the hashes; the tag `prereg-code` (= `45ee5a8`) holds
+the same files at their old paths.
+
 ## Paths the paper cites
 
 Found in `paper/` (sections, tables, figures, `posthoc/`, `syscom2026_camera_ready/`) on 2026-12-09. The paper

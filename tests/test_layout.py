@@ -34,6 +34,8 @@ def git(*args):
     ("features_l14_fresh_holdout", "features_l14_fresh_holdout"),        # not moved
     ("data/artemis_balanced/val.csv", "data/artemis_balanced/val.csv"),  # not moved
     ("runsX/a", "runsX/a"),                                              # only whole path components
+    ("artfae_balance/train.py", "src/artfae_balance/train.py"),
+    ("build_balanced_artemis.py", "scripts/build_balanced_artemis.py"),
 ])
 def test_moved_and_registry_key_are_inverse(old, new):
     assert moved(old) == new and registry_key(new) == old
