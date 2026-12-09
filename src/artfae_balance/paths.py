@@ -5,11 +5,44 @@ left byte-identical (its SHA-256 is recorded in results/final_eval_v3/results.js
 experiments/remaining_experiments/preservation_before.json and in the paper's checksums), so its "runs" lists and
 "checkpoint_sha256" keys still read "runs/...". Code that reads such a record resolves its paths with moved(), and
 looks up its keys with registry_key().
+
+DATA_MOVES (2026-12-09, branch refactor/data-layout) moved the gitignored datasets and feature caches into data/:
+data/raw/ (downloads as received), data/processed/ (manifests and tables built from them) and
+data/features/<model>/<dataset>/ (cached CLIP embeddings). Manifests keep the image paths they were written with
+(e.g. clean_artemis/images/<file>.jpg); resolve those with moved() as well.
 """
 from pathlib import PurePosixPath
 
+# datasets and feature caches (all gitignored): old repository-relative path (prefix) -> new
+DATA_MOVES = (
+    ("features_l14_fresh_holdout", "data/features/clip-vit-l14-336/fresh_holdout"),
+    ("features_l14", "data/features/clip-vit-l14-336/artemis_balanced"),
+    ("features_paper14k", "data/features/clip-vit-b32/paper14k"),
+    ("features", "data/features/clip-vit-b32/artemis_balanced"),
+    ("results/features_clip_v1_20261022", "data/features/clip-vit-b32/v1_20261022"),
+    ("archive/images", "data/raw/wikiart/images"),
+    ("artemis_official_data/official_data", "data/raw/artemis"),
+    ("uploads/ArtEmis-20k.zip", "data/raw/ArtEmis-20k.zip"),
+    ("data/images_unique_backup", "data/raw/images_unique_backup"),
+    ("clean_artemis", "data/processed/clean_artemis"),
+    ("data/artemis_balanced", "data/processed/artemis_balanced"),
+    ("data/artemis_balanced_30k", "data/processed/artemis_balanced_30k"),
+    ("data/artemis_balanced_locked20k", "data/processed/artemis_balanced_locked20k"),
+    ("data/paper14k", "data/processed/paper14k"),
+    ("data/paper_split", "data/processed/paper_split"),
+    ("data/art_style_disagreements.csv", "data/processed/art_style_disagreements.csv"),
+    ("data/artemis_matches_without_kaggle_metadata.csv", "data/processed/artemis_matches_without_kaggle_metadata.csv"),
+    ("data/artworks_20k.csv", "data/processed/artworks_20k.csv"),
+    ("data/kaggle_metadata_without_artemis_match.csv", "data/processed/kaggle_metadata_without_artemis_match.csv"),
+    ("data/selected_human_annotations.csv", "data/processed/selected_human_annotations.csv"),
+    ("data/selection_report.json", "data/processed/selection_report.json"),
+    ("data/test_artworks.csv", "data/processed/test_artworks.csv"),
+    ("data/train_artworks.csv", "data/processed/train_artworks.csv"),
+    ("data/val_artworks.csv", "data/processed/val_artworks.csv"),
+)
+
 # old repository-relative path (prefix) -> new; the first match wins, so the longer prefixes come first
-MOVES = (
+MOVES = DATA_MOVES + (
     ("runs/final_eval_v3_posthoc", "results/final_eval_v3_posthoc"),
     ("runs/final_eval_v3", "results/final_eval_v3"),
     ("runs/final_eval_v2", "results/final_eval_v2"),

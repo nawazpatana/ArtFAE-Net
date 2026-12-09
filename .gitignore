@@ -3,6 +3,15 @@
 /data/*
 !/data/README.md
 !/data/manifests/
+!/data/raw/
+/data/raw/*
+!/data/raw/README.md
+!/data/processed/
+/data/processed/*
+!/data/processed/README.md
+!/data/features/
+/data/features/*
+!/data/features/README.md
 /results/*
 !/results/README.md
 !/results/final_eval_v2/
@@ -33,11 +42,9 @@ dist/
 
 # --- 2026-11-12: keep data, packaging and large artefacts out of git ---
 # images and datasets
-archive/
-clean_artemis/images
-uploads/
+# (2026-12-09: archive/, clean_artemis/, uploads/ and artemis_official_data/ moved into data/raw and data/processed,
+#  ignored by /data/* above; the unanchored archive/ rule also hid new files in docs/archive/)
 Data/
-artemis_official_data/
 *.jpg
 *.jpeg
 *.png
@@ -54,7 +61,12 @@ paper/
 *.tgz
 *.tar.part-*
 # features, checkpoints, arrays
+# the feature caches now live in data/features/ (ignored above); this still covers per-run copies
 features*/
+# ...but not data/features/README.md (data/features/* stays ignored)
+!/data/features/
+/data/features/*
+!/data/features/README.md
 *.pt
 *.pth
 *.ckpt
