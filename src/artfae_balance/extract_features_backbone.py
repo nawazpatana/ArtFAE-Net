@@ -2,7 +2,7 @@
 
 Writes global (N, proj) float32, patches (N, tokens, hidden) float16, attributes (N, 28), attr_text (N, proj).
 --pool-grid k average-pools the patch-token grid to k x k (fp32, before the float16 cast).
-extract_features.py itself is left unchanged (its hash is recorded in experiments/runs/final_selection.txt).
+extract_features.py itself is left unchanged (its hash is recorded in runs/final_selection.txt).
 
 usage: python -m artfae_balance.extract_features_backbone --manifest ... --out ... \
            --model openai/clip-vit-large-patch14-336 --revision ce19dc912ca5cd21c8a653c79e251e808ccabcd1

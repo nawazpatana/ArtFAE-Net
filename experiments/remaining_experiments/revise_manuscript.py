@@ -2,7 +2,7 @@
 from pathlib import Path
 import json,csv,hashlib,re,shutil,zipfile
 import pandas as pd
-W=Path(__file__).resolve().parents[2];O=W/'experiments/remaining_experiments';P=W/'paper/syscom2026_camera_ready'
+W=Path(__file__).resolve().parents[1];O=W/'remaining_experiments';P=W/'paper/syscom2026_camera_ready'
 A=json.loads((O/'faithfulness_summary.json').read_text());B=json.loads((O/'permutation/summary.json').read_text());C={m:json.loads((O/f'resources/{m}.json').read_text()) for m in ['R1','PROBE']}
 assert A['run']['status']=='complete' and A['artworks']==200
 assert C['R1']['gpu']==C['PROBE']['gpu'] and C['R1']['batch']==C['PROBE']['batch']==8

@@ -2,7 +2,7 @@
 
 Usage:
   python -m artfae_balance.evaluate --manifest data/artemis_balanced/test.csv \
-      --probs experiments/runs/m1_balanced/test_probs.npy --out experiments/runs/m1_balanced/test_report.json
+      --probs runs/m1_balanced/test_probs.npy --out runs/m1_balanced/test_report.json
 
 Post-hoc logit adjustment (tune on val, apply once on test):
   python -m artfae_balance.evaluate --manifest .../val.csv --logits val_logits.npy \

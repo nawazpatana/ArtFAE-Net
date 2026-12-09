@@ -12,7 +12,7 @@ finite gradients are unchanged; skipped steps are counted in history.json.
   R3  R2 + --lambda-present L                   PresenceHead on h + PresenceBCE
   R4  R3 + --text-queries --regional-gate -2    text-anchored ECSA queries + regional gate
 
-usage: python -m artfae_balance.train --out experiments/runs/R1_s42 --seed 42 [options]
+usage: python -m artfae_balance.train --out runs/R1_s42 --seed 42 [options]
 """
 import argparse
 import json
@@ -30,7 +30,7 @@ from .data import make_balanced_sampler, train_log_prior
 from .losses import LogitAdjustedSoftCE, PresenceBCE
 from .model import build_model
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # src/, for the artfae package
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from artfae.evaluation.metrics import evaluate as paper_evaluate  # noqa: E402
 from artfae.features.aesthetic import fit_normalizer, normalize  # noqa: E402
 from artfae.training.losses import soft_cross_entropy  # noqa: E402

@@ -2,7 +2,6 @@
 # CLIP ViT-L/14@336 features (fp32, same load_image + HOOK), patch tokens average-pooled to 7x7.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-export PYTHONPATH="src${PYTHONPATH:+:$PYTHONPATH}"  # artfae_balance and artfae live in src/
 export HF_HUB_OFFLINE=1 PYTHONUNBUFFERED=1
 for split in train val test; do
     log="logs/extract_l14_${split}.log"

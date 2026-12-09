@@ -4,7 +4,7 @@ Counts nn.Parameters only (buffers such as BatchNorm running stats, num_batches_
 text_emb buffer and ArtFAENet's non-persistent attribute_mask are excluded).
 
 Trainable rules (from the training code):
-  artfae_balance heads (experiments/runs/*), src/artfae heads (B3/B4/B5, M1, simple fusion, component runs),
+  artfae_balance heads (runs/*), src/artfae heads (B3/B4/B5, M1, simple fusion, component runs),
   B2 linear head: all head parameters; the CLIP encoder is frozen and features are cached.
   B1 ResNet50 --freeze-backbone: only network.fc (scripts/train_resnet.py lines 30-32).
   /home/dev pipeline fine-tunes (src/artfae/pipeline/finetune.py param_groups): encoder blocks
@@ -74,11 +74,11 @@ def clip_rows():
 def main():
     rows = []
     # artfae_balance ladder (this workspace)
-    for d in sorted(glob.glob(str(ROOT / "experiments/runs/*_s4[2-6]"))):
+    for d in sorted(glob.glob(str(ROOT / "runs/*_s4[2-6]"))):
         p = Path(d) / "best.pt"
         if p.exists():
             fam = Path(d).name.rsplit("_s", 1)[0]
-            rows.append(head_row(f"experiments/runs/{fam}", p, load(p)["model"]))
+            rows.append(head_row(f"runs/{fam}", p, load(p)["model"]))
     # historical workspace baselines
     for p in sorted(glob.glob(str(ROOT / "results/cpu_*_20261022/*/best.pt"))):
         rows.append(head_row(f"workspace {load(p)['config']['variant']}", p, load(p)["model"]))
@@ -96,12 +96,12 @@ def main():
             arch = c["config"].get("architecture", {})
             note = ",".join(k for k in ("gated", "spatial", "numerical", "text") if arch.get(k)) or "-"
             rows.append(head_row(f"home {sub.split('/')[0]} {c['config'].get('variant')}", p, c["model"],
-                                 f"hidden {arch.get('hidden')}, branches: {note}" + (" (paper M1, experiments/runs/m1_paper)" if "c2c10f53" in p else "")))
+                                 f"hidden {arch.get('hidden')}, branches: {note}" + (" (paper M1, runs/m1_paper)" if "c2c10f53" in p else "")))
     for p in sorted(glob.glob(str(HOME / "clip_b32_full/best_head.pt"))):
         rows.append(head_row("home B2 (CLIP B/32 linear head)", p, load(p)["head_state_dict"]))
     for base in (HOME / "pipeline", HOME / "updated_artemis_20261031/pipeline"):
         tag = "home pipeline 43K" if "updated" in str(base) else "home pipeline 14K"
-        for p in sorted(glob.glob(str(base / "experiments/runs/*/model.pt"))):
+        for p in sorted(glob.glob(str(base / "runs/*/model.pt"))):
             rows.append(pipeline_row(f"{tag} {Path(p).parent.name.rsplit('_s', 1)[0]}", p))
         for b in sorted(glob.glob(str(base / "bundles/*"))):
             members = sorted(glob.glob(f"{b}/member*.pt"))
@@ -125,9 +125,9 @@ def main():
         md.append(f"| {r.family} | {r.n} | {r.total:,} | {r.trainable:,} | {r.note} |")
     md += ["", "Inference-time totals for the Phase-A models (head + frozen extractor):", ""]
     clip = dict(zip(df[df.group == "frozen feature extractor"].checkpoint, df[df.group == "frozen feature extractor"].total))
-    for lab, fam, enc in (("R0n / B/32 R1", "experiments/runs/R1", "openai/clip-vit-base-patch32"),
-                          ("L/14 R1", "experiments/runs/L14_R1", "openai/clip-vit-large-patch14-336"),
-                          ("L/14 R3 / R3c", "experiments/runs/L14_R3_lam0.3", "openai/clip-vit-large-patch14-336")):
+    for lab, fam, enc in (("R0n / B/32 R1", "runs/R1", "openai/clip-vit-base-patch32"),
+                          ("L/14 R1", "runs/L14_R1", "openai/clip-vit-large-patch14-336"),
+                          ("L/14 R3 / R3c", "runs/L14_R3_lam0.3", "openai/clip-vit-large-patch14-336")):
         h = int(df[df.group == fam].total.iloc[0])
         md.append(f"- {lab}: head {h:,} + {enc.split('/')[1]} {clip[enc]:,} = {h + clip[enc]:,} "
                   f"(trainable {h:,} = {100 * h / (h + clip[enc]):.2f}%)")

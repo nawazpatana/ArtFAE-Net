@@ -1,13 +1,13 @@
-"""Assemble experiments/runs/revision_A/README.md from the per-task markdown tables."""
+"""Assemble runs/revision_A/README.md from the per-task markdown tables."""
 from common import OUT
 
 HEADER = """# Revision Phase A: analyses on existing outputs
 
 Generated 2026-11-03 by `code/run_all.sh`. No training, no model selection, no new test inference. Existing
-val/test logits (experiments/runs/*/val_logits.npy, experiments/runs/final_eval/**/test_logits, results/final_eval_v2/test/*) were re-read.
-Integrity checks: per-seed test macro-F1 and softCE(T) reproduce results/final_eval_v2/test_per_seed.csv (25 runs), the
-regenerated bootstrap reproduces results/final_eval_v2/bootstrap.json, and all 106 artifacts hashed in
-experiments/runs/final_selection_v2.txt are unchanged; nothing under experiments/runs/final_eval* was modified (logs/verify_untouched.log).
+val/test logits (runs/*/val_logits.npy, runs/final_eval/**/test_logits, runs/final_eval_v2/test/*) were re-read.
+Integrity checks: per-seed test macro-F1 and softCE(T) reproduce runs/final_eval_v2/test_per_seed.csv (25 runs), the
+regenerated bootstrap reproduces runs/final_eval_v2/bootstrap.json, and all 106 artifacts hashed in
+runs/final_selection_v2.txt are unchanged; nothing under runs/final_eval* was modified (logs/verify_untouched.log).
 
 Models: R0n = M1 trained on paper 14K (B/32); B/32 R1; L/14 R1; L/14 R3 (raw); L/14 R3c = L/14 R3 + prior correction
 log(val prior) − log(train prior). Test = 2,999 artworks (2,246 unique-top, 753 tied).

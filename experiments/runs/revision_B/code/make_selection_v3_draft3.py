@@ -1,7 +1,7 @@
-"""Write docs/archive/final_selection_v3_DRAFT3.txt: the third Phase C pre-registration draft. Evaluates nothing.
+"""Write runs/final_selection_v3_DRAFT3.txt: the third Phase C pre-registration draft. Evaluates nothing.
 
 Reads only val logits / val targets (val means, probe grid) and hashes files. Refuses to run if a final
-results/final_selection_v3.txt exists; refuses to overwrite DRAFT3 unless --replace (DRAFT3 only, used to record the
+runs/final_selection_v3.txt exists; refuses to overwrite DRAFT3 unless --replace (DRAFT3 only, used to record the
 evaluator dry run after it has been performed).
 """
 import hashlib
@@ -15,19 +15,19 @@ from common import OUT, ROOT, F
 from s1_eval import row
 
 SEEDS = [42, 43, 44, 45, 46]
-DRAFT = ROOT / "docs/archive/final_selection_v3_DRAFT3.txt"
+DRAFT = ROOT / "runs/final_selection_v3_DRAFT3.txt"
 DRY_RUN_LOG = OUT / "logs/eval_holdout_dryrun3.log"
 
 MODELS = {  # key: (label, run directory pattern relative to ROOT, checkpoint selection)
-    "R1": ("L/14 R1 (softCE-selected)", "experiments/runs/revision_B/step1/R1_s{s}", "min val softCE"),
-    "NO_ATTR": ("L/14 − both attribute branches", "experiments/runs/revision_B/step1/no_attr_s{s}", "min val softCE"),
-    "AGF_ONLY": ("L/14 AGF-only (− both attribute branches, − ECSA)", "experiments/runs/revision_B/step1/agf_only_s{s}", "min val softCE"),
-    "NO_ECSA": ("L/14 − ECSA", "experiments/runs/revision_B/step1/no_ecsa_s{s}", "min val softCE"),
-    "WEIGHTED": ("L/14 R1 + class-weighted soft CE (power 0.25, [0.5, 2.0])", "experiments/runs/revision_B/step1/weighted_s{s}", "min val softCE"),
-    "PROBE": ("L/14 linear probe, own budget (lr 1e-3, 100 epochs, patience 10)", "experiments/runs/revision_B/step1/probe100_lr1e-3_s{s}", "min val softCE"),
-    "MLP": ("L/14 MLP on global embedding (768-722-9)", "experiments/runs/revision_B/step1/mlp_s{s}", "min val softCE"),
-    "R3": ("L/14 R3 (lambda 0.3, sampler), retrained with softCE selection", "experiments/runs/revision_B/step1/R3_s{s}", "min val softCE"),
-    "R3_MF1": ("L/14 R3, existing macro-F1-selected runs (descriptive only; different protocol)", "experiments/runs/L14_R3_lam0.3_s{s}",
+    "R1": ("L/14 R1 (softCE-selected)", "runs/revision_B/step1/R1_s{s}", "min val softCE"),
+    "NO_ATTR": ("L/14 − both attribute branches", "runs/revision_B/step1/no_attr_s{s}", "min val softCE"),
+    "AGF_ONLY": ("L/14 AGF-only (− both attribute branches, − ECSA)", "runs/revision_B/step1/agf_only_s{s}", "min val softCE"),
+    "NO_ECSA": ("L/14 − ECSA", "runs/revision_B/step1/no_ecsa_s{s}", "min val softCE"),
+    "WEIGHTED": ("L/14 R1 + class-weighted soft CE (power 0.25, [0.5, 2.0])", "runs/revision_B/step1/weighted_s{s}", "min val softCE"),
+    "PROBE": ("L/14 linear probe, own budget (lr 1e-3, 100 epochs, patience 10)", "runs/revision_B/step1/probe100_lr1e-3_s{s}", "min val softCE"),
+    "MLP": ("L/14 MLP on global embedding (768-722-9)", "runs/revision_B/step1/mlp_s{s}", "min val softCE"),
+    "R3": ("L/14 R3 (lambda 0.3, sampler), retrained with softCE selection", "runs/revision_B/step1/R3_s{s}", "min val softCE"),
+    "R3_MF1": ("L/14 R3, existing macro-F1-selected runs (descriptive only; different protocol)", "runs/L14_R3_lam0.3_s{s}",
                "max val macro-F1 (existing runs)"),
 }
 
@@ -53,26 +53,26 @@ HYPOTHESES = [
 ]
 
 CODE = [
-    "experiments/runs/revision_B/code/train_abl.py", "experiments/runs/revision_B/code/common.py", "experiments/runs/revision_B/code/s1_eval.py",
-    "experiments/runs/revision_B/code/s1b_followup.py", "experiments/runs/revision_B/code/contact_sheets.py",
-    "experiments/runs/revision_B/code/s0_dedup_sensitivity.py", "experiments/runs/revision_B/code/make_selection_v3_draft.py",
-    "experiments/runs/revision_B/code/make_selection_v3_draft2.py", "experiments/runs/revision_B/code/make_selection_v3_draft3.py",
-    "experiments/runs/revision_B/code/eval_holdout.py",
-    "experiments/runs/revision_B/code/build_fresh_holdout.py", "experiments/runs/revision_B/code/phash.py",
-    "experiments/runs/revision_B/code/extract_holdout_features.sh", "scripts/build_balanced_artemis.py",
-    "experiments/runs/revision_B/code/v2_inclusion_rates.py",
+    "runs/revision_B/code/train_abl.py", "runs/revision_B/code/common.py", "runs/revision_B/code/s1_eval.py",
+    "runs/revision_B/code/s1b_followup.py", "runs/revision_B/code/contact_sheets.py",
+    "runs/revision_B/code/s0_dedup_sensitivity.py", "runs/revision_B/code/make_selection_v3_draft.py",
+    "runs/revision_B/code/make_selection_v3_draft2.py", "runs/revision_B/code/make_selection_v3_draft3.py",
+    "runs/revision_B/code/eval_holdout.py",
+    "runs/revision_B/code/build_fresh_holdout.py", "runs/revision_B/code/phash.py",
+    "runs/revision_B/code/extract_holdout_features.sh", "build_balanced_artemis.py",
+    "runs/revision_B/code/v2_inclusion_rates.py",
     "scripts/final_eval_v2.py", "scripts/run_l14_ladder.sh", "scripts/run_l14_ladder_s45_46.sh",
-    "scripts/run_extract_l14.sh", "src/artfae_balance/__init__.py", "src/artfae_balance/train.py",
-    "src/artfae_balance/train_backbone.py", "src/artfae_balance/model.py", "src/artfae_balance/heads.py",
-    "src/artfae_balance/losses.py", "src/artfae_balance/data.py", "src/artfae_balance/evaluate.py",
-    "src/artfae_balance/extract_features.py", "src/artfae_balance/extract_features_backbone.py",
+    "scripts/run_extract_l14.sh", "artfae_balance/__init__.py", "artfae_balance/train.py",
+    "artfae_balance/train_backbone.py", "artfae_balance/model.py", "artfae_balance/heads.py",
+    "artfae_balance/losses.py", "artfae_balance/data.py", "artfae_balance/evaluate.py",
+    "artfae_balance/extract_features.py", "artfae_balance/extract_features_backbone.py",
     "src/artfae/models/network.py", "src/artfae/features/aesthetic.py", "src/artfae/training/losses.py",
 ]
 DATA = ["data/artemis_balanced/train.csv", "data/artemis_balanced/val.csv",
-        "experiments/runs/revision_B/duplicates/classification.csv", "experiments/runs/revision_A/t6_near_duplicate_cross_split.csv",
+        "runs/revision_B/duplicates/classification.csv", "runs/revision_A/t6_near_duplicate_cross_split.csv",
         "Data/artemis_full_v1_20261031/duplicate_groups.csv", "Data/artemis_full_v1_20261031/excluded_records.csv",
         "artemis_official_data/official_data/artemis_dataset_release_v0.csv",
-        "experiments/runs/revision_B/holdout_prep/reference_phash.csv", "experiments/runs/revision_B/holdout_prep/phash_validation.csv"] + \
+        "runs/revision_B/holdout_prep/reference_phash.csv", "runs/revision_B/holdout_prep/phash_validation.csv"] + \
        [f"features_l14/{s}/{k}.npy" for s in ("train", "val") for k in ("global", "attributes", "attr_text", "patches")]
 
 
@@ -85,8 +85,8 @@ def sha(p):
 
 
 def main():
-    if (ROOT / "results/final_selection_v3.txt").exists():
-        sys.exit("a final results/final_selection_v3.txt exists; drafts are closed")
+    if (ROOT / "runs/final_selection_v3.txt").exists():
+        sys.exit("a final runs/final_selection_v3.txt exists; drafts are closed")
     if DRAFT.exists() and "--replace" not in sys.argv:
         sys.exit(f"{DRAFT} exists; pass --replace to regenerate it")
     tv = F.Targets(F.VAL_CSV)
@@ -104,10 +104,10 @@ def main():
                             for m in ("softCE", "macro-F1")})
     params = {k: json.loads((ROOT / pat.format(s=42) / "config.json").read_text()).get("trainable_parameters")
               for k, (_, pat, _) in MODELS.items()}
-    params["R3_MF1"] = 763410  # experiments/runs/revision_A/t5_params.md (artfae_balance config has no parameter field)
+    params["R3_MF1"] = 763410  # runs/revision_A/t5_params.md (artfae_balance config has no parameter field)
     probe_grid = {}
     for lr in ("1e-2", "3e-3", "1e-3", "3e-4", "1e-4"):
-        probe_grid[lr] = round(float(np.mean([min(json.loads((ROOT / f"experiments/runs/revision_B/step1/probe100_lr{lr}_s{s}/history.json")
+        probe_grid[lr] = round(float(np.mean([min(json.loads((ROOT / f"runs/revision_B/step1/probe100_lr{lr}_s{s}/history.json")
                                                          .read_text()), key=lambda h: h["sel_soft_ce"])["sel_soft_ce"]
                                               for s in SEEDS])), 6)
     repro = float(np.abs(np.load(OUT / "step1_repro/no_num_s42/val_logits.npy")
@@ -125,8 +125,8 @@ def main():
         "HOLDOUT_construction": {
             "decision": "fresh holdout: ArtEmis artworks whose images are in the full WikiArt set but that were never "
                         "used (user decision, 2026-11-03)",
-            "code": "experiments/runs/revision_B/code/build_fresh_holdout.py (stages candidates, finalize); "
-                    "experiments/runs/revision_B/code/phash.py; experiments/runs/revision_B/code/extract_holdout_features.sh",
+            "code": "runs/revision_B/code/build_fresh_holdout.py (stages candidates, finalize); "
+                    "runs/revision_B/code/phash.py; runs/revision_B/code/extract_holdout_features.sh",
             "labels": "official ArtEmis release v0 (artemis_dataset_release_v0.csv, sha256 in data_sha256), aggregated "
                       "with build_balanced_artemis.aggregate (9 emotions, 'something else' -> something_else, "
                       "soft targets, present_*, unique_top isclose atol 1e-5)",
@@ -180,7 +180,7 @@ def main():
         },
         "inference": {
             "n_boot": 2000, "rng_seed": 0,
-            "evaluator": "experiments/runs/revision_B/code/eval_holdout.py (refuses on any hash mismatch, draft status, empty "
+            "evaluator": "runs/revision_B/code/eval_holdout.py (refuses on any hash mismatch, draft status, empty "
                          "HOLDOUT, or a checkpoint that does not reproduce its val logits; create-once output)",
             "bootstrap": "paired artwork bootstrap on the (deduplicated) holdout, 2,000 resamples, "
                          "rng = numpy.random.default_rng(0), each resample rng.integers(0, n, n); the same artwork "
@@ -213,7 +213,7 @@ def main():
         "probe_lr_grid_mean_selected_val_softCE": probe_grid,
         "probe_lr_choice": f"{min(probe_grid, key=probe_grid.get)} (lowest mean selected val softCE; interior point of the grid)",
         "reproducibility_check": {"run": "no_num seed 42 retrained with the current train_abl.py "
-                                         "(experiments/runs/revision_B/step1_repro/no_num_s42)",
+                                         "(runs/revision_B/step1_repro/no_num_s42)",
                                   "max_abs_val_logit_diff_vs_original": repro, "criterion": "< 1e-5",
                                   "passed": repro < 1e-5},
         "decisions_recorded": [
@@ -242,7 +242,7 @@ def main():
             "artworks, from the val dry run's 61 pairs per 3,000), then run finalize.",
             "Extract holdout features with extract_holdout_features.sh.",
             "Fill HOLDOUT {manifest, features, output_dir, sha256} and set status to final in "
-            "results/final_selection_v3.txt (not this draft); record finalised_at_utc.",
+            "runs/final_selection_v3.txt (not this draft); record finalised_at_utc.",
             "Report the holdout's composition (size, class distribution, artist overlap) when it exists; the "
             "hypotheses do not depend on it, but power for H1/H5 (margin 0.005) does.",
             "Prior test exposure: the old test split is not used in Phase C; its earlier uses remain to be stated "

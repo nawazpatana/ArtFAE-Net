@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Revision Phase A: regenerate every table in experiments/runs/revision_A from existing outputs (no training, no test re-inference).
+# Revision Phase A: regenerate every table in runs/revision_A from existing outputs (no training, no test re-inference).
 set -euo pipefail
 cd "$(dirname "$0")"
 export PYTHONDONTWRITEBYTECODE=1 HF_HUB_OFFLINE=1

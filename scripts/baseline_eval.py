@@ -1,8 +1,8 @@
 """SECOND test evaluation, baselines only: data-effect baseline R0n (paper M1 config on the paper's 14K
 train, new features, seeds 42-46) vs R1 (same config on the new 43K train). No model selection.
 
-R1's test logits are the ones already saved by the first test evaluation (experiments/runs/final_eval/test).
-Output: experiments/runs/final_eval/baseline_test/ (refuses to run twice).
+R1's test logits are the ones already saved by the first test evaluation (runs/final_eval/test).
+Output: runs/final_eval/baseline_test/ (refuses to run twice).
 """
 import json
 import subprocess
@@ -15,7 +15,7 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import final_eval as F  # noqa: E402
 
-OUT = F.ROOT / "experiments/runs/final_eval/baseline_test"
+OUT = F.ROOT / "runs/final_eval/baseline_test"
 I_FEAR = F.I_FEAR
 
 
@@ -36,7 +36,7 @@ def main():
     _, y, present, uniq = F.load_targets(test_csv)
     rows, probs = [], {"R0n": [], "R1": []}
     for seed in F.SEEDS:
-        for name, d, logits in (("R0n", F.ROOT / f"experiments/runs/R0n_paper14k_s{seed}", None),
+        for name, d, logits in (("R0n", F.ROOT / f"runs/R0n_paper14k_s{seed}", None),
                                 ("R1", F.run_dir("R1", seed), np.load(F.OUT / f"test/R1_s{seed}_test_logits.npy"))):
             if logits is None:
                 logits = F.test_logits(d)

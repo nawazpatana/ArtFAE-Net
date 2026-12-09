@@ -1,10 +1,10 @@
 """artfae_balance.train for any backbone: identical training, input dims read from the feature files.
 
 train.py hard-codes the B/32 dims (512 / 28 / 512 / 768) and its hash is recorded in
-experiments/runs/final_selection.txt, so it is not edited. This wrapper swaps only the dims passed to build_model,
+runs/final_selection.txt, so it is not edited. This wrapper swaps only the dims passed to build_model,
 then runs train.main unchanged, and records the dims in <out>/dims.json.
 
-usage: python -m artfae_balance.train_backbone --out experiments/runs/L14_R1_s42 --seed 42 \
+usage: python -m artfae_balance.train_backbone --out runs/L14_R1_s42 --seed 42 \
            --train-features features_l14/train --val-features features_l14/val [train.py options]
 """
 import json

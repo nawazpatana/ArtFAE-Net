@@ -3,7 +3,7 @@
 Uses the existing bootstrap of final_eval_v2 exactly: seed-averaged probabilities, 2,000 paired
 resamples of test artworks drawn with rng seed 0, macro-F1 on unique-top artworks via
 final_eval_v2.boot_stats. The regenerated observed difference and 95% CI are checked against
-results/final_eval_v2/bootstrap.json before the TOST is computed.
+runs/final_eval_v2/bootstrap.json before the TOST is computed.
 
 TOST at alpha = 0.05: equivalence iff the 90% percentile CI lies inside (−0.01, +0.01).
 Bootstrap p-values: p_low = (#{d* <= −0.01} + 1)/(B + 1) for H0: Δ <= −0.01,
@@ -38,7 +38,7 @@ def main():
     obs = F.boot_stats(pa, la, tt, full) - F.boot_stats(pb, lb, tt, full)
     dist = np.array([F.boot_stats(pa, la, tt, i) - F.boot_stats(pb, lb, tt, i) for i in idxs])
 
-    ref = json.loads((ROOT / "results/final_eval_v2/bootstrap.json").read_text())[NAME]
+    ref = json.loads((ROOT / "runs/final_eval_v2/bootstrap.json").read_text())[NAME]
     for j, mt in enumerate(F.BOOT_METRICS):
         lo, hi = np.percentile(dist[:, j], [2.5, 97.5])
         assert abs(obs[j] - ref[mt]["diff"]) < 1e-12 and abs(lo - ref[mt]["ci"][0]) < 1e-12 \

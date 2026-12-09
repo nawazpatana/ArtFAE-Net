@@ -12,7 +12,7 @@ def markdown(frame):
   return f"{v:.4f}" if isinstance(v,float) else str(v)
  return "| "+" | ".join(map(str,frame.columns))+" |\n|"+"|".join(["---"]*len(frame.columns))+"|\n"+"\n".join("| "+" | ".join(fmt(v).replace("|","/") for v in row)+" |" for row in frame.itertuples(index=False,name=None))
 
-W=Path(__file__).resolve().parents[2];O=W/'experiments/remaining_experiments';D=O/'faithfulness';P=json.loads((O/'protocol.json').read_text())
+W=Path(__file__).resolve().parents[1];O=W/'remaining_experiments';D=O/'faithfulness';P=json.loads((O/'protocol.json').read_text())
 
 def main():
  run=json.loads((D/'run.json').read_text());assert run['status']=='complete'
@@ -36,7 +36,7 @@ def main():
     adv=(values['Random']-values[label]) if di==0 else (values[label]-values['Random']);ci=np.quantile(adv[draws].mean(1),[.025,.975]);contrasts.append({'fill':fill,'curve':curve,'contrast':label+'_advantage_over_random','mean':float(adv.mean()),'CI95_low':float(ci[0]),'CI95_high':float(ci[1])})
    adv=(values['RISE']-values['ECSA']) if di==0 else (values['ECSA']-values['RISE']);ci=np.quantile(adv[draws].mean(1),[.025,.975]);contrasts.append({'fill':fill,'curve':curve,'contrast':'ECSA_advantage_over_RISE','mean':float(adv.mean()),'CI95_low':float(ci[0]),'CI95_high':float(ci[1])})
  pd.DataFrame(summary).to_csv(O/'faithfulness_summary.csv',index=False);pd.DataFrame(contrasts).to_csv(O/'faithfulness_paired_contrasts.csv',index=False)
- c=pd.read_csv(W/'experiments/runs/revision_B/duplicates/classification.csv');dup=set(c.loc[(c.eval_side_splits=='val')&(c.classification!='different'),'eval_side']);selected=set(subset.painting);known=sorted(selected&dup)
+ c=pd.read_csv(W/'runs/revision_B/duplicates/classification.csv');dup=set(c.loc[(c.eval_side_splits=='val')&(c.classification!='different'),'eval_side']);selected=set(subset.painting);known=sorted(selected&dup)
  run['wall_seconds_scope']='Intervention loop only; excludes model loading and the original 200 encodings.'
  report={'scope':'EXPLORATORY development validation, fixed R1 seed42, no human-region or causal claim','artworks':200,'unique_top':int(v.iloc[subset.validation_row].unique_top.sum()),'known_training_reproductions_in_subset':known,'known_reproduction_count':len(known),'original_predicted_class_counts':{str(k):int(n) for k,n in pd.DataFrame(rows).drop_duplicates('validation_row').target_class.value_counts().items()},'partial_auc_convention':P['auc'],'summary':summary,'contrasts':contrasts,'bootstrap':'2000 paired artwork draws, ten random rankings averaged within each artwork. Pointwise unadjusted intervals, conditional on checkpoint/subset/mask draws. RISE finite-mask uncertainty not separately resampled. Not H1–H5.','checkpoint_sha256':run['checkpoint_sha256'],'protocol_sha256':run['protocol_sha256'],'run':run,'no_holdout_inference':True}
  (O/'faithfulness_summary.json').write_text(json.dumps(report,indent=2)+'\n');(O/'faithfulness_artifact_hashes.json').write_text(json.dumps(digests,indent=2)+'\n')

@@ -1,4 +1,4 @@
-"""Phase C holdout evaluation, as pre-registered in results/final_selection_v3.txt. Runs once.
+"""Phase C holdout evaluation, as pre-registered in runs/final_selection_v3.txt. Runs once.
 
 Before any holdout target is read it verifies, and refuses to run on any mismatch:
   - every sha256 in the selection file (code incl. this file, data/features, every checkpoint, val logits, configs)
@@ -18,8 +18,8 @@ the same artwork draws for every model, every seed and every metric.
 Primary population: full holdout. Secondary population: artworks by artists absent from the 43K train (same
 statistics, own bootstrap, descriptive). Seed variability: per-seed metrics and per-seed paired differences.
 
-usage (real):    python eval_holdout.py --selection results/final_selection_v3.txt
-usage (dry run): python eval_holdout.py --selection docs/archive/final_selection_v3_DRAFT3.txt --dry-run \
+usage (real):    python eval_holdout.py --selection runs/final_selection_v3.txt
+usage (dry run): python eval_holdout.py --selection runs/final_selection_v3_DRAFT3.txt --dry-run \
                      --holdout-manifest M --holdout-features DIR --out SCRATCH_DIR [--dry-fake-unseen-frac 0.1]
 A dry run accepts a DRAFT selection and an unregistered stand-in holdout, still verifies every registered hash,
 and labels every output "DRY RUN — not a holdout result".
@@ -35,7 +35,7 @@ import pandas as pd
 import torch
 from sklearn.metrics import average_precision_score
 
-from common import EMOTIONS, EPS, ROOT, F, moved, softmax
+from common import EMOTIONS, EPS, ROOT, F, softmax
 
 from artfae.features.aesthetic import normalize  # noqa: E402
 from artfae_balance.model import build_model  # noqa: E402
@@ -72,12 +72,12 @@ def verify(sel, holdout_files):
 
 
 def load_run(run, dev):
-    ck = torch.load(ROOT / moved(run) / "best.pt", map_location="cpu", weights_only=False)
+    ck = torch.load(ROOT / run / "best.pt", map_location="cpu", weights_only=False)
     cfg = ck["config"]
-    if "condition" in cfg:  # experiments/runs/revision_B/step1 (train_abl.py)
+    if "condition" in cfg:  # runs/revision_B/step1 (train_abl.py)
         model = build(cfg["condition"], cfg["dims"])
     else:  # existing artfae_balance runs (macro-F1-selected R3)
-        dims = json.loads((ROOT / moved(run) / "dims.json").read_text())
+        dims = json.loads((ROOT / run / "dims.json").read_text())
         model = build_model(dims, cfg["architecture"], presence=cfg["lambda_present"] > 0)
     model.load_state_dict(ck["model"], strict=True)
     return model.to(dev).eval(), ck["normalizer"]
@@ -180,7 +180,7 @@ def main():
         if a.dry_fake_unseen_frac:
             sys.exit("--dry-fake-unseen-frac is for dry runs only")
         H = sel["HOLDOUT"]
-        man, fdir, out = ROOT / moved(H["manifest"]), ROOT / moved(H["features"]), ROOT / moved(H["output_dir"])
+        man, fdir, out = ROOT / H["manifest"], ROOT / H["features"], ROOT / H["output_dir"]
         holdout_files = {str(ROOT / f): h for f, h in H["sha256"].items()}
         label = f"Phase C holdout evaluation, pre-registered {sel.get('finalised_at_utc')}"
     verify(sel, holdout_files)
@@ -198,7 +198,7 @@ def main():
         ps = []
         for run in spec["runs"]:
             model, norm = load_run(run, dev)
-            dv = np.abs(logits(model, norm, vs) - np.load(ROOT / moved(run) / "val_logits.npy")).max()
+            dv = np.abs(logits(model, norm, vs) - np.load(ROOT / run / "val_logits.npy")).max()
             if dv >= 1e-4:
                 sys.exit(f"REFUSING TO CONTINUE: {run} does not reproduce its val logits (max |diff| {dv:.2e})")
             z = logits(model, norm, hs)

@@ -9,7 +9,7 @@ artist = painting slug before the first underscore.
 3. select: 5% of the remaining artworks drawn at random (each artist keeps >= 1 training artwork), used only for early stopping / checkpoint selection
    (replaces val, which this experiment must not touch).
 4. train: everything else.
-Writes experiments/runs/revision_B/step2/split.csv in 43K manifest row order with a `role` column.
+Writes runs/revision_B/step2/split.csv in 43K manifest row order with a `role` column.
 """
 import numpy as np
 import pandas as pd

@@ -6,8 +6,8 @@ import pandas as pd
 import torch
 import torch.nn.functional as F
 from PIL import Image,ImageFilter
-W=Path(__file__).resolve().parents[2];O=W/'experiments/remaining_experiments'
-sys.path[:0]=[str(W),str(W/'src'),str(W/'experiments/runs/revision_B/code')]
+W=Path(__file__).resolve().parents[1];O=W/'remaining_experiments'
+sys.path[:0]=[str(W),str(W/'src'),str(W/'runs/revision_B/code')]
 from train_abl import build
 from artfae_balance.extract_features import load_image,compute_attributes_and_text
 from artfae.features.aesthetic import normalize
@@ -19,7 +19,7 @@ def sha(p):
  with Path(p).open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
 
 def head(run,device='cuda'):
- assert 'experiments/runs/revision_B/step1/' in run
+ assert 'runs/revision_B/step1/' in run
  record=next(x for k in P['head_checkpoints'].values() for x in k if x['run']==run)
  assert sha(W/run/'best.pt')==record['checkpoint_sha256']
  ck=torch.load(W/run/'best.pt',map_location='cpu',weights_only=False);cfg=ck['config'];m=build(cfg['condition'],cfg['dims']);m.load_state_dict(ck['model'],strict=True);m.to(device).eval().requires_grad_(False)

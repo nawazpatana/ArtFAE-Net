@@ -1,4 +1,4 @@
-"""Shared loaders for revision Phase A. Read-only on experiments/runs/final_eval* and every run directory.
+"""Shared loaders for revision Phase A. Read-only on runs/final_eval* and every run directory.
 
 Reuses the definitions of scripts/final_eval_v2.py (prior correction, T fit, Targets) by importing
 that file as a module; nothing in it executes on import.
@@ -10,8 +10,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-ROOT = Path(__file__).resolve().parents[4]
-OUT = ROOT / "experiments/runs/revision_A"
+ROOT = Path(__file__).resolve().parents[3]
+OUT = ROOT / "runs/revision_A"
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "src"))
 
@@ -40,7 +40,7 @@ EPS = 1e-12
 
 def test_logits_raw(m, s):
     pat = F.MODELS[m][2]
-    p = Path(str(pat).format(s=s)) if pat else ROOT / f"results/final_eval_v2/test/{m}_s{s}_test_logits.npy"
+    p = Path(str(pat).format(s=s)) if pat else ROOT / f"runs/final_eval_v2/test/{m}_s{s}_test_logits.npy"
     return np.load(p).astype(np.float64)
 
 

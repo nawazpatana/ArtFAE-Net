@@ -6,7 +6,7 @@ logits of the same run (in-sample, as in final_eval_v2's val table); acc / macro
 artworks; mean anger+fear presence AP on all artworks; negative-sentiment F1 on artworks with a unique top
 sentiment (final_eval_v2.metrics). softCE and KL also split into unique-top (2,243) and tied (757) artworks.
 Paired difference: condition − R1 for the same seed; mean, SD and 95% t-interval (df = 4).
-Reference row: the existing experiments/runs/L14_R1_s* (same recipe, checkpoint selected by val macro-F1).
+Reference row: the existing runs/L14_R1_s* (same recipe, checkpoint selected by val macro-F1).
 """
 import json
 
@@ -48,8 +48,8 @@ def main():
     for c in COND:
         for s in SEEDS:
             if c == "ref_mf1":
-                z = np.load(ROOT / f"experiments/runs/L14_R1_s{s}/val_logits.npy").astype(np.float64)
-                params, ep = 762249, json.loads((ROOT / f"experiments/runs/L14_R1_s{s}/history.json").read_text())
+                z = np.load(ROOT / f"runs/L14_R1_s{s}/val_logits.npy").astype(np.float64)
+                params, ep = 762249, json.loads((ROOT / f"runs/L14_R1_s{s}/history.json").read_text())
                 ep = max(ep, key=lambda h: h["val_macro_f1"])["epoch"]
             else:
                 d = OUT / f"step1/{c}_s{s}"

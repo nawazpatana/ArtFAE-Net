@@ -71,7 +71,7 @@ def main():
         info.append(f"| {k} | {len(h['y']):,} | {len(np.unique(h['artist']))} | {int(h['uniq'].sum()):,} | "
                     f"{ent.mean():.4f} | " + " ".join(f"{v:.3f}" for v in h["y"].mean(0)) + " |")
     md = ["## Step 2. Artist-held-out experiment (L/14 R1, seeds 42–44; no val or test used)", "",
-          "Split (experiments/runs/revision_B/step2/split.csv, code/s2_split.py): 10% of the 43K-train artists, sampled within "
+          "Split (runs/revision_B/step2/split.csv, code/s2_split.py): 10% of the 43K-train artists, sampled within "
           "artwork-count strata, form the unseen-artist holdout (all their artworks). A seen-artist control of the "
           "same size is drawn at random from the other artists' artworks (each artist keeps ≥ 1 training "
           "artwork). A 5% selection split of the remaining artworks replaces val for early stopping / checkpoint "

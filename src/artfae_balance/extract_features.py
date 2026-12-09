@@ -24,7 +24,7 @@ from transformers import CLIPModel, CLIPProcessor
 
 Image.MAX_IMAGE_PIXELS = None  # one WikiArt image is ~100 MP
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # src/, for the artfae package
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from artfae.features.aesthetic import extract, describe  # noqa: E402  (rgb256-v1, paper code)
 
 # CLIP snapshot used for the paper's clean_dataset_v2 cache

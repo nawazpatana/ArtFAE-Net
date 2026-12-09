@@ -3,7 +3,7 @@
 Attributes are normalised with the statistics saved in the checkpoint (fit on the paper's
 14K train split), never refit.
 
-usage: python scripts/m1_paper_logits.py --features features/test --out experiments/runs/m1_paper/test_logits.npy
+usage: python scripts/m1_paper_logits.py --features features/test --out runs/m1_paper/test_logits.npy
 """
 import argparse
 import sys

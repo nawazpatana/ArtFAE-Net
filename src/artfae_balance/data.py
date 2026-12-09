@@ -1,6 +1,6 @@
 """Manifest dataset + class-balanced sampler (Step 3).
 
-Reads the train/val/test CSVs written by scripts/build_balanced_artemis.py and the cached
+Reads the train/val/test CSVs written by build_balanced_artemis.py and the cached
 feature arrays written by extract_features.py (same row order as the CSV).
 """
 from pathlib import Path
