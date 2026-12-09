@@ -44,7 +44,7 @@ src/artfae/          first-phase package: model (AGF, ECSA), features, training,
 src/artfae_balance/  the L/14 R1/R3 pipeline: data, losses, heads, training, evaluation (used by the app)
 scripts/             entry points: preprocessing, feature extraction, training ladders, evaluation, tables
 notebooks/           exploration notebooks, 01_B1_ResNet50 to 07_ArtFAE_Training_and_Improvement
-data/                README on how to get the data, small manifests (no data in git)
+data/                raw/, processed/, features/<model>/ (all ignored), READMEs and small manifests
 results/             the paper-final tables: pre-registered selection, holdout evaluation, post-hoc analyses
 experiments/runs/    every training run, ablation and earlier evaluation; revision code (revision_A/, revision_B/)
 experiments/remaining_experiments/   reviewer follow-up experiments (faithfulness, permutation, resources)
@@ -86,7 +86,9 @@ pre-registration pins (see [below](#running-the-archived-code)), so it runs in a
 python scripts/old_layout_view.py /tmp/artfae_old_layout && cd /tmp/artfae_old_layout
 ```
 
-Then, from that folder (paths as they were before 2026-12-09):
+Then, from that folder (paths as they were before 2026-12-09; the view also shows the data under its old names, e.g.
+`features_l14/` for `data/features/clip-vit-l14-336/artemis_balanced/` and `data/artemis_balanced/` for
+`data/processed/artemis_balanced/`):
 
 1. **Dataset cleaning and balancing**: `python build_balanced_artemis.py …` writes
    `data/artemis_balanced/{train,val,test}.csv` (`artfae_balance/data.py` reads them).

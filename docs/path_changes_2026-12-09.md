@@ -52,6 +52,53 @@ registered versions, so their paths inside still read `runs/…`. Run them in th
 `scripts/old_layout_view.py`. `tests/test_prereg_hashes.py` checks the hashes; the tag `prereg-code` (= `45ee5a8`) holds
 the same files at their old paths.
 
+## Data layout (branch refactor/data-layout)
+
+The gitignored datasets and feature caches moved into `data/`: `data/raw/` (downloads as received),
+`data/processed/` (tables built from them) and `data/features/<model>/<dataset>/` (cached CLIP embeddings).
+Nothing here is in git; the moves were renames on the same file system (`/workspace/MOVES_2026-12-09_data-layout.log`),
+and file counts and sizes were checked before and after. `artfae_balance.paths.DATA_MOVES` holds the same list.
+
+| Old | New | Size |
+|---|---|---|
+| `features_l14_fresh_holdout` | `data/features/clip-vit-l14-336/fresh_holdout` | 3.2 GB |
+| `features_l14` | `data/features/clip-vit-l14-336/artemis_balanced` | 5.2 GB |
+| `features_paper14k` | `data/features/clip-vit-b32/paper14k` | 1.1 GB |
+| `features` | `data/features/clip-vit-b32/artemis_balanced` | 3.9 GB |
+| `results/features_clip_v1_20261022` | `data/features/clip-vit-b32/v1_20261022` | 2.7 GB |
+| `archive/images` | `data/raw/wikiart/images` | 19.3 GB |
+| `artemis_official_data/official_data` | `data/raw/artemis` | 69.7 MB |
+| `uploads/ArtEmis-20k.zip` | `data/raw/ArtEmis-20k.zip` | 8.1 GB |
+| `data/images_unique_backup` | `data/raw/images_unique_backup` | 9.0 MB |
+| `clean_artemis` | `data/processed/clean_artemis` | link + empty folder |
+| `data/artemis_balanced` | `data/processed/artemis_balanced` | 15.0 MB |
+| `data/artemis_balanced_30k` | `data/processed/artemis_balanced_30k` | 10.9 MB |
+| `data/artemis_balanced_locked20k` | `data/processed/artemis_balanced_locked20k` | 15.0 MB |
+| `data/paper14k` | `data/processed/paper14k` | 4.1 MB |
+| `data/paper_split` | `data/processed/paper_split` | 2.2 MB |
+| `data/art_style_disagreements.csv` | `data/processed/art_style_disagreements.csv` | 78 KB |
+| `data/artemis_matches_without_kaggle_metadata.csv` | `data/processed/artemis_matches_without_kaggle_metadata.csv` | 1 KB |
+| `data/artworks_20k.csv` | `data/processed/artworks_20k.csv` | 5.9 MB |
+| `data/kaggle_metadata_without_artemis_match.csv` | `data/processed/kaggle_metadata_without_artemis_match.csv` | 4 KB |
+| `data/selected_human_annotations.csv` | `data/processed/selected_human_annotations.csv` | 28.4 MB |
+| `data/selection_report.json` | `data/processed/selection_report.json` | 1 KB |
+| `data/test_artworks.csv` | `data/processed/test_artworks.csv` | 889 KB |
+| `data/train_artworks.csv` | `data/processed/train_artworks.csv` | 4.1 MB |
+| `data/val_artworks.csv` | `data/processed/val_artworks.csv` | 883 KB |
+
+- `data/processed/clean_artemis/images` is a symlink, re-pointed from `../archive/images` to `../../raw/wikiart/images`.
+- `experiments/runs/revision_B/features_l14_crop336/{train,val}/{global,patches}.npy` are absolute symlinks to the
+  L/14 arrays; re-pointed from `/workspace/ArtFAE-Net/features_l14/...` to `data/features/clip-vit-l14-336/artemis_balanced/...`.
+- Not moved: `data/manifests/` (tracked), per-run feature copies such as
+  `experiments/runs/revision_B/features_l14_crop336/`, and the full WikiArt copy at `/workspace/wikiart_full/`
+  (outside the repository; the pinned holdout manifest stores absolute paths into it, see `data/README.md`).
+- The manifests keep the image paths they were written with (`clean_artemis/images/<file>.jpg` in the balanced
+  splits); they are hashed in the frozen records. Current code opens them with `ROOT / moved(image_path)`.
+- The `--data-dir` default of `src/artfae/cli.py` and of the October scripts in `scripts/` is now `data/processed`.
+- Pinned and archived code is unchanged; `scripts/old_layout_view.py` shows the data under the old names as well,
+  so it runs there as before.
+- The paper text cites none of these paths; its posthoc scripts read them through `moved()`.
+
 ## Paths the paper cites
 
 Found in `paper/` (sections, tables, figures, `posthoc/`, `syscom2026_camera_ready/`) on 2026-12-09. The paper
