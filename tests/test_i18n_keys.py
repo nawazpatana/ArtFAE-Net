@@ -32,6 +32,7 @@ TEMPLATES = {  # dynamic key template (the variable part as {}) -> every value i
                   "summary", "artist_summary"],
     "icon_qg_{}": QUESTION_GROUPS,  # Level 3 guided questions: the group's name and its three questions
     "icon_q_{}": [f"{g}_{i}" for g in QUESTION_GROUPS for i in (1, 2, 3)],
+    "dl_{}": ["title", "artwork", "answers", "text", "none", "private"],  # interpretation.headings (the download)
 }
 APP_DIRS = [d for d in (ROOT / "app", ROOT / "artfae_demo" / "app") if (d / "i18n.py").exists()]
 

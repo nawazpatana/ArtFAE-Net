@@ -85,7 +85,7 @@ def open_page(browser, url, lang, width=1440):
 def test_whole_card_opens_results_on_click(server, browser, lang, width):
     url, _, _ = server
     page = open_page(browser, url, lang, width)
-    for i in (2, 7):
+    for i in (2, 3):  # in the first two rows at every width (the rest wait behind "Show more" on a phone)
         card = page.locator(f".st-key-card_{i}").bounding_box()
         btn = page.locator(f".st-key-ex_{i} button").bounding_box()
         assert btn["width"] >= card["width"] - 4 and btn["height"] >= card["height"] - 4, (card, btn)  # no small button
@@ -157,6 +157,39 @@ def test_exactly_one_browse_button_with_and_without_a_file(server, browser, lang
         files=[{"name": "my_photo.jpg", "mimeType": "image/jpeg", "buffer": data}])
     page.wait_for_selector(".af-result", timeout=600_000); settle(page)
     after = page.evaluate(BROWSE_JS, browse)
-    assert after["uploaders"] == 1 and after["browse"] == 1, after  # the file chip's Remove button is not a Browse
-    assert len(after["remove"]) == 1 and browse not in after["remove"][0], after
+    assert after["uploaders"] == 0 and after["browse"] == 0, after  # the image's preview replaces the upload box
+    assert page.locator("img.af-upthumb").is_visible() and page.get_by_text("my_photo.jpg").first.is_visible()
+    for k, label in (("upload_change", "upload_change_btn"), ("upload_remove", "upload_remove")):
+        assert page.locator(f".st-key-{k} button").inner_text().endswith(i18n.t(lang, label))
+    page.locator(".st-key-upload_change button").click(); settle(page)
+    again = page.evaluate(BROWSE_JS, browse)
+    assert again["uploaders"] == 1 and again["browse"] == 1, again  # "Change image": one empty upload box
+    assert page.query_selector(".af-result")  # the current image's results stay until a new one is chosen
+    page.locator(".st-key-upload_cancel button").click(); settle(page)
+    page.locator(".st-key-upload_remove button").click(); settle(page)
+    gone = page.evaluate(BROWSE_JS, browse)
+    assert gone["uploaders"] == 1 and gone["browse"] == 1 and not page.query_selector(".af-result"), gone
+    page.context.close()
+
+
+VISIBLE_CARDS = """() => [...document.querySelectorAll('[class*="st-key-card_"]')].filter(c => {
+  const r = c.getBoundingClientRect(); return r.width > 0 && r.height > 0; }).map(c => Math.round(c.getBoundingClientRect().top))"""
+
+
+@pytest.mark.parametrize("width,cols", [(1440, 6), (820, 3), (390, 2)])
+def test_gallery_shows_two_rows_then_show_more(server, browser, width, cols):
+    """6 / 3 / 2 cards per row on a desktop / tablet / phone, at most 2 rows; "Show more" only when cards are hidden."""
+    url, _, _ = server
+    page = open_page(browser, url, "en", width)
+    tops = page.evaluate(VISIBLE_CARDS)
+    rows = sorted(set(tops))
+    assert len(rows) == min(2, -(-12 // cols)) and all(tops.count(t) == cols for t in rows), (width, tops)
+    more = page.locator(".st-key-gallery_more button")
+    if cols * 2 >= 12:
+        assert not more.is_visible()
+    else:
+        assert more.is_visible() and more.inner_text().endswith(i18n.t("en", "gallery_more"))
+        more.click(); settle(page)
+        assert len(page.evaluate(VISIBLE_CARDS)) == 12
+        assert page.locator(".st-key-gallery_more button").inner_text().endswith(i18n.t("en", "gallery_less"))
     page.context.close()

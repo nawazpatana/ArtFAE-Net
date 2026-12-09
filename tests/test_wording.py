@@ -100,7 +100,8 @@ def test_card_wording_in_the_app(app, lang):
     # settings beside the result
     want = i18n.t(lang, "settings_line", model=i18n.t(lang, "model_r1"), prior=i18n.t(lang, "off"), version=core.APP_VERSION)
     assert escape(want) in html
-    assert len(at.get("download_button")) == 1  # "Download result (JSON)"; its content: test_json_record_*
+    # one "Download result (JSON)"; its content: test_json_record_* (the interpretation download: test_interpretation)
+    assert [b.label for b in at.get("download_button")].count(i18n.t(lang, "download_json")) == 1
 
 
 # ---------------------------------------------------------------- ten-person graphic
@@ -373,7 +374,7 @@ def test_artist_names_shown_everywhere(app, lang):
         html = page_html(at)
         cap = ui.caption_text(*core.example_parts(ex, i18n.t(lang, "untitled")))
         assert f'af-showing">{escape(i18n.t(lang, "showing_example", caption=cap))}<' in html
-        assert f"<dd>{escape(want)}</dd>" in html
+        assert f'<p class="who">{escape(want)} · ' in html  # Level 2's summary card
         for bad in ("Toulouse Lautrec", "Jean Baptiste Simeon", "Modersohn Becker", "Terborch", "Cranach The Elder"):
             assert bad not in html
 
@@ -390,7 +391,7 @@ def test_fixed_titles_shown_in_the_gallery_and_results(app, lang):
         html = page_html(at)
         cap = ui.caption_text(*core.example_parts(EXAMPLES[i], i18n.t(lang, "untitled")))
         assert f'af-showing">{escape(i18n.t(lang, "showing_example", caption=cap))}<' in html
-        assert f"<dd>{escape(want)}</dd>" in html  # Level 2 of the iconological reading
+        assert f"<h5>{escape(want)}</h5>" in html  # Level 2's summary card
 
 
 def test_versus_chart_legend_takes_no_bar_slot():

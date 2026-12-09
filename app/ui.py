@@ -152,8 +152,18 @@ p, li, .stMarkdown p {{ font-size: 1rem; line-height: 1.6; }}
 /* ---------- gallery ---------- */
 .af-h2 {{ font-family: {SERIF}; font-size: clamp(1.4rem, 2.6vw, 1.8rem); font-weight: 600; margin: 2.2rem 0 .2rem 0; }}
 .af-lead {{ color: var(--af-muted); font-size: 1rem; margin: 0 0 .9rem 0; }}
-.st-key-gallery {{ display: grid !important; grid-template-columns: repeat(auto-fill, minmax(178px, 1fr));
-    gap: 1.4rem !important; margin-top: .6rem; align-items: stretch !important; grid-auto-rows: 1fr; }}
+/* at most 2 rows until "Show more": 6 per row on a wide main column, 3 on a tablet-width one, 2 on a phone.
+   Container queries: the main column's width, with or without the sidebar, decides the columns. */
+[class*="st-key-gallery_wrap"] {{ container: afgal / inline-size; }}
+.st-key-gallery {{ display: grid !important; grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: .9rem !important; margin-top: .6rem; align-items: stretch !important; grid-auto-rows: 1fr; }}
+@container afgal (min-width: 420px) {{ .st-key-gallery {{ grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.1rem !important; }} }}
+@container afgal (min-width: 880px) {{ .st-key-gallery {{ grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 1.1rem !important; }} }}
+@container afgal (max-width: 419.98px) {{ .st-key-gallery_wrap_less .st-key-gallery > div:nth-child(n+5) {{ display: none !important; }} }}
+@container afgal (min-width: 420px) and (max-width: 879.98px) {{
+    .st-key-gallery_wrap_less .st-key-gallery > div:nth-child(n+7) {{ display: none !important; }} }}
+@container afgal (min-width: 880px) {{ .st-key-gallery_wrap_less .st-key-gallery > div:nth-child(n+13) {{ display: none !important; }} }}
+.st-key-gallery_more {{ margin-top: .9rem; }}
 .st-key-gallery > div {{ width: auto !important; min-width: 0; display: flex; }}
 .st-key-gallery > div > [class*="st-key-card_"] {{ flex: 1 1 auto; }}
 [class*="st-key-card_"] {{ position: relative; background: var(--af-card); border: 1px solid var(--af-border);
@@ -277,6 +287,37 @@ div[data-testid="stTabs"] {{ margin-top: .8rem; }}
 .st-key-dropzone_top [data-testid="stFileUploaderDropzone"] {{ min-height: 150px; padding: 1.2rem; border-width: 10px; }}
 .st-key-dropzone_top [data-testid="stFileUploaderDropzoneInstructions"]::before {{ font-size: 1.35rem; }}
 .st-key-dropzone_top [data-testid="stWidgetLabel"] p {{ font-size: 1.1rem; font-weight: 650; }}
+.st-key-upload_preview {{ background: var(--af-card); border: 1px solid var(--af-border); border-radius: 14px;
+    padding: .8rem; box-shadow: var(--af-shadow); }}
+.st-key-upload_preview [data-testid="stHorizontalBlock"]:not(.st-key-upload_actions) {{ flex-wrap: nowrap !important;
+    align-items: center; gap: .9rem !important; }}
+.st-key-upload_actions {{ flex-wrap: wrap !important; }}
+.st-key-upload_preview [data-testid="stColumn"]:first-child {{ flex: 0 0 auto !important; width: auto !important; min-width: 0 !important; }}
+.st-key-upload_preview [data-testid="stColumn"]:last-child {{ flex: 1 1 0 !important; width: auto !important; min-width: 0 !important; }}
+.af-upthumb {{ display: block; width: 112px; height: 112px; object-fit: cover; border-radius: 10px;
+    border: 1px solid var(--af-border); background: var(--af-track); }}
+.af-upname {{ font-weight: 650; overflow-wrap: anywhere; margin: 0 0 .1rem 0; }}
+.st-key-upload_actions button {{ min-height: 2.1rem; padding: .15rem .8rem; font-size: .95rem; }}
+@media (max-width: 640px) {{ .af-upthumb {{ width: 84px; height: 84px; }} }}
+.af-summary {{ background: var(--af-card); border: 1px solid var(--af-border); border-radius: 14px; padding: .9rem 1.1rem;
+    margin: .2rem 0 .9rem 0; box-shadow: var(--af-shadow); }}
+.af-summary .eb {{ color: var(--af-muted); font-size: .85rem; letter-spacing: .06em; text-transform: uppercase; margin: 0; }}
+.af-summary h5 {{ font-family: {SERIF}; font-size: 1.3rem; font-weight: 600; margin: .15rem 0 .1rem 0; padding: 0; }}
+.af-summary .who {{ margin: 0 0 .45rem 0; }}
+.af-summary .line {{ margin: .45rem 0 0 0; line-height: 1.5; }}
+.af-tag {{ display: inline-block; margin: .15rem .3rem .15rem 0; padding: .18rem .7rem; border-radius: 99px;
+    font-size: .92rem; background: var(--af-track); border: 1px solid var(--af-border); }}
+.af-caption {{ color: var(--af-muted); font-size: .88rem; line-height: 1.45; margin: .25rem 0; }}
+.af-details {{ border: 1px solid var(--af-border); border-radius: 10px; padding: .35rem .8rem; margin: .5rem 0 .4rem 0; }}
+.af-details summary {{ cursor: pointer; font-weight: 600; padding: .2rem 0; }}
+.af-details[open] summary {{ margin-bottom: .3rem; }}
+.af-qtext {{ font-weight: 600; margin: .7rem 0 0 0; padding-bottom: 1.15rem; line-height: 1.45; }}  /* Streamlit pulls the next element up 1rem */
+.af-qtext span {{ color: var(--af-muted); font-weight: 400; font-size: .88rem; margin-left: .4rem; white-space: nowrap; }}
+.st-key-icon_l3 {{ border-left: 4px solid var(--af-accent); padding: .1rem 0 .1rem .9rem; margin: 0 0 1.2rem 0; gap: .35rem; }}
+.st-key-icon_l3 .af-level {{ border-left: none; padding-left: 0; margin-bottom: 0; }}
+.st-key-icon_l3 [data-testid="stRadio"] [role="radiogroup"] {{ flex-wrap: wrap; gap: .2rem .9rem; }}
+.af-footer {{ margin: 3rem 0 0 0; padding: 1rem 0 .4rem 0; border-top: 1px solid var(--af-border); color: var(--af-muted);
+    font-size: .9rem; line-height: 1.5; text-align: center; }}
 .af-settings {{ color: var(--af-muted); font-size: 1rem; margin: -.4rem 0 .9rem 0; line-height: 1.5; }}
 [class*="st-key-cmp_grid"] {{ display: grid !important; gap: 1.3rem !important; align-items: start; }}
 .st-key-cmp_grid_2 {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }}
@@ -341,7 +382,6 @@ div[data-testid="stTabs"] {{ margin-top: .8rem; }}
 @media (prefers-reduced-motion: reduce) {{ * {{ animation: none !important; transition: none !important; }} }}
 @media (max-width: 640px) {{
   .block-container, [data-testid="stMainBlockContainer"] {{ padding: 3.4rem 16px 4rem 16px; }}
-  .st-key-gallery {{ grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .9rem !important; }}
   .af-cap {{ padding: .6rem .7rem .75rem .7rem; }}
   .stLayoutWrapper:has(> .st-key-artwork) {{ position: static; }}
   .af-frame {{ padding: 9px; }}
@@ -673,6 +713,27 @@ def diverging_legend(colours, left: str, right: str) -> str:
 def definition_list(rows, cls="af-meta") -> str:
     """rows: [(term, description)]"""
     return f'<dl class="{cls}">' + "".join(f"<dt>{esc(a)}</dt><dd>{esc(b)}</dd>" for a, b in rows) + "</dl>"
+
+
+def summary_card(eyebrow: str, title: str, who: str = "", tags=(), line: str = "") -> str:
+    """Level 2's plain-language card: title, artist and year, style and genre as tags, one line on what it is."""
+    tag_html = "".join(f'<span class="af-tag">{esc(t)}</span>' for t in tags if t)
+    return (f'<div class="af-summary"><p class="eb">{esc(eyebrow)}</p><h5>{esc(title)}</h5>'
+            + (f'<p class="who">{esc(who)}</p>' if who else "") + tag_html
+            + (f'<p class="line">{esc(line)}</p>' if line else "") + "</div>")
+
+
+def details(summary: str, inner: str, open_: bool = False) -> str:
+    """A collapsed section inside an HTML block (where st.expander cannot go)."""
+    return f'<details class="af-details"{" open" if open_ else ""}><summary>{esc(summary)}</summary>{inner}</details>'
+
+
+def caption(text: str) -> str:
+    return f'<p class="af-caption">{esc(text)}</p>'
+
+
+def footer(text: str) -> str:
+    return f'<footer class="af-footer">{esc(text)}</footer>'
 
 
 def level(title: str, explanation: str, inner: str = "") -> str:

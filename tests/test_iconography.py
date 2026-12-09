@@ -1519,7 +1519,8 @@ def _full_mode_upload_checks(AppTest, sent, monkeypatch):
     looked.clear()
     noise = Image.fromarray(np.random.default_rng(0).integers(0, 255, (300, 400, 3), dtype=np.uint8))
     b = io.BytesIO(); noise.save(b, "PNG")
-    at.file_uploader(key="upload").set_value(("noise.png", b.getvalue(), "image/png")).run()
+    at.button(key="upload_change").click().run()  # the preview replaced the upload box
+    at.get("file_uploader")[0].set_value(("noise.png", b.getvalue(), "image/png")).run()
     assert not at.exception and not at.error, (at.exception, [e.value for e in at.error])
     html = html_of(at)
     for k in ("icon_not_recognised", "icon_not_recognised_tip"):  # the tip comes with an index only

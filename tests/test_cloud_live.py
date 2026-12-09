@@ -35,6 +35,14 @@ MB = 1024 * 1024
 FORMATS = {"JPEG": "image/jpeg", "PNG": "image/png", "HEIC": "image/heic"}
 
 
+
+def upload(at, file):
+    """Upload through the page as a person would: once an image is in, the upload box is replaced by its preview,
+    so a further upload goes through "Change image" first."""
+    if not at.get("file_uploader"):
+        at.button(key="upload_change").click().run()
+    at.get("file_uploader")[0].set_value(file).run()
+
 def upload_bytes(fmt: str, example: int = 0) -> bytes:
     from PIL import Image
     img = Image.open(core.load_examples()[example]["path"]).convert("RGB")
@@ -97,7 +105,7 @@ def test_upload_runs_live_inference(live_app, lang, fmt):
     assert escape(i18n.t(lang, "upload_privacy")) in notes and escape(i18n.t(lang, "scope_note", emotions="")[:20]) in notes
     for mode in core.MODES:
         at.sidebar.radio(key="model").set_value(mode).run()
-        at.file_uploader(key="upload").set_value((f"photo.{fmt.lower()}", upload_bytes(fmt), FORMATS[fmt])).run()
+        upload(at, (f"photo.{fmt.lower()}", upload_bytes(fmt), FORMATS[fmt]))
         assert not at.exception and not at.error, (at.exception, [e.value for e in at.error])
         html = " ".join(m.value for m in at.markdown)
         assert "af-card af-result" in html and i18n.t(lang, "total_predicted") in html
@@ -154,11 +162,15 @@ def hook(event, args):
     elif event in WATCH:
         writes.append((event, str(args[0]) if args else ""))
 at = AppTest.from_file({entry!r}, default_timeout=900); at.run()
-at.file_uploader(key="upload").set_value(("warmup.jpg", WARM, "image/jpeg")).run()  # loads the engine
+def upload(at, file):
+    if not at.get("file_uploader"):
+        at.button(key="upload_change").click().run()
+    at.get("file_uploader")[0].set_value(file).run()
+upload(at, ("warmup.jpg", WARM, "image/jpeg"))  # loads the engine
 assert not at.exception and not at.error, (at.exception, at.error)
 sys.addaudithook(hook)
 for name, data, mime in UPLOADS:
-    at.file_uploader(key="upload").set_value((name, data, mime)).run()
+    upload(at, (name, data, mime))
     assert not at.exception and not at.error, (name, at.exception, [e.value for e in at.error])
     assert any("af-card af-result" in m.value for m in at.markdown)
 print("WRITES", writes)
@@ -258,12 +270,16 @@ def guard(self, method, url, *a, **k):  # the upload's lookup must not leave the
 requests.Session.request = guard
 from streamlit.testing.v1 import AppTest
 root, up = Path(sys.argv[1]), pickle.load(sys.stdin.buffer)
+def upload(at, file):
+    if not at.get("file_uploader"):
+        at.button(key="upload_change").click().run()
+    at.get("file_uploader")[0].set_value(file).run()
 at = AppTest.from_file(str(root / "streamlit_cloud" / "streamlit_app.py"), default_timeout=600); at.run()
 assert not at.exception, at.exception
 for lang in ("en", "zh"):
     if lang == "zh":
         at.radio(key="lang").set_value("zh").run()
-    at.file_uploader(key="upload").set_value(("photo.jpg", up, "image/jpeg")).run()
+    upload(at, ("photo.jpg", up, "image/jpeg"))
     assert not at.exception and not at.error, (at.exception, [e.value for e in at.error])
     import iconography
     assert Path(iconography.__file__).resolve().parent == root / "app", iconography.__file__

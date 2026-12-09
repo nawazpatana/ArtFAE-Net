@@ -135,7 +135,8 @@ def test_palette_in_the_app_and_in_the_json_record(app, lang):
     for p in pal:
         pct = f'{p["percent"]:.1f}%'
         assert f'background:{p["hex"]}"' in html and escape(i18n.t(lang, "palette_share", pct=pct)) in html
-    assert len(at.get("download_button")) == 1  # its content is the record built here (AppTest cannot read it)
+    # the JSON record's content is the record built here (AppTest cannot read it)
+    assert [b.label for b in at.get("download_button")].count(i18n.t(lang, "download_json")) == 1
     rec = core.result_record(gallery.result(data(EX), "r1"), app_mode="gallery",
                              artwork_id=EXAMPLES[EX]["artwork_id"], palette=pal)
     cols = rec["palette"]["colours"]
@@ -370,16 +371,17 @@ def test_iconology_levels_for_a_gallery_example(app, lang):
     top = core.EMOTIONS[int(r["probs"].argmax())]
     assert f'{escape(i18n.emotion(lang, top))} {r["probs"].max() * 100:.1f}%' in html  # level 1: expressional qualities
     m = core.load_json("examples/metadata.json")[EXAMPLES[EX]["file"]]
-    for label, value in (("icon_title", m["title"]), ("icon_artist", m["artist"]), ("icon_date", i18n.date(lang, m["date"])),
-                         ("icon_style", i18n.style(lang, m["style"])), ("icon_genre", i18n.genre(lang, m["genre"]))):
-        assert f"<dt>{escape(i18n.t(lang, label))}</dt><dd>{escape(value)}</dd>" in html
+    # level 2 opens with the summary card (title, artist · date, style and genre as tags; tests/test_interpretation.py)
+    for value in (m["title"], f'{m["artist"]} · {i18n.date(lang, m["date"])}', i18n.style(lang, m["style"]),
+                  i18n.genre(lang, m["genre"])):
+        assert escape(value) in html
     assert (m["title"], m["artist"], m["date"], m["genre"]) == ("Portrait of Paul Alexandre", "Amedeo Modigliani", "1909", "portrait")
     box = at.text_area[0]
     assert box.label == i18n.t(lang, "icon_l3_box")
     if lang == "en":
-        assert i18n.t(lang, "icon_l3_private") == "Not saved. Only you can see it."
-        assert i18n.t(lang, "icon_l2_note") == ("Themes and symbols are identified by art-historical knowledge; the model "
-                                                "does not recognise them.")
+        assert i18n.t(lang, "icon_l3_private") == "Nothing is stored on the server. Only you can see it."
+        assert i18n.t(lang, "icon_l2_note") == ("Themes and symbols come from art-historical sources; the model does not "
+                                                "recognise them.")
 
 
 def test_example_metadata_is_complete_and_sourced():

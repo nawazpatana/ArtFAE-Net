@@ -10,6 +10,8 @@ transformers and CLIP are never imported and uploads are disabled. In gallery an
 results come from app/assets/precomputed/gallery.json (app/precompute_gallery.py). Uploads (full, cloud_live)
 are decoded in memory (core.load_upload); they are never written to disk, and file names are not logged.
 """
+import base64
+import datetime
 import hashlib
 import io
 import json
@@ -27,6 +29,8 @@ import i18n  # noqa: E402
 import ui  # noqa: E402
 import visual  # noqa: E402  (torch-free: palette, aesthetic properties, map comparison)
 import iconography as icon  # noqa: E402  (torch-free: artwork identification, sources, the opt-in LLM analysis)
+import guided  # noqa: E402  (torch-free: Level 3 answer choices)
+import interpretation as interp  # noqa: E402  (torch-free: "Download my interpretation", PDF / text)
 
 APP_MODE = core.app_mode(st.secrets)
 GALLERY = APP_MODE == "gallery"          # examples only, torch-free
@@ -67,6 +71,7 @@ ss.setdefault("page", "analyse")
 ss.setdefault("source", None)
 ss.setdefault("model", inf.MODES[0])  # r1 = default
 ss.setdefault("prior", False)  # optional prior correction, R1 only, off by default
+ss.af_run = ss.get("af_run", 0) + 1  # counts script runs: a deferred download waits for the run its click starts
 L = ss.lang  # the header pill (key "lang") updates this before the rerun starts
 tr = lambda key, **kw: i18n.t(L, key, **kw)  # noqa: E731
 emo = lambda e: i18n.emotion(L, e)  # noqa: E731
@@ -246,11 +251,138 @@ def guided_group(example, subs, notations) -> tuple[str, str]:
     return "general", ""
 
 
-def questions_html(group: str, why: str) -> str:
-    qs = "".join(f"<li>{ui.esc(tr(f'icon_q_{q}'))}</li>" for q in (f"{group}_{i}" for i in (1, 2, 3)))
-    for_ = tr("icon_q_for", group=tr(f"icon_qg_{group}")) + (f" ({why})" if why else "")
-    return (f'<div class="af-section">{ui.esc(tr("icon_q_h"))}</div>'
-            f'<p class="af-muted" style="margin:0 0 .2rem 0">{ui.esc(for_)}</p><ol class="af-questions">{qs}</ol>')
+def question_widgets(group: str, key: str) -> list:
+    """The three guided questions as choices: radio buttons (one answer) or chips (any number), each with "Not sure"
+    and "Other…" (a text field for the person's own answer). Answers are kept per image in session memory.
+    -> [(question, [chosen answer labels])] for the download."""
+    out = []
+    for qid in guided.question_ids(group):
+        q = tr(f"icon_q_{qid}")
+        many = guided.multiple(qid)
+        st.markdown(f'<p class="af-qtext">{ui.esc(q)}<span>{ui.esc(tr("icon_q_many" if many else "icon_q_one"))}</span></p>',
+                    unsafe_allow_html=True)
+        k = f"icon_q_{key}_{qid}"
+        fmt = lambda a, qid=qid: guided.label(qid, a, L)  # noqa: E731
+        if many:
+            value = st.pills(q, guided.options(qid), selection_mode="multi", format_func=fmt, key=k,
+                             label_visibility="collapsed")
+        else:
+            value = st.radio(q, guided.options(qid), index=None, format_func=fmt, key=k, horizontal=True,
+                             label_visibility="collapsed")
+        picked = [] if value is None else [value] if isinstance(value, str) else list(value)
+        other = ""
+        if guided.OTHER in picked:
+            other = st.text_input(tr("icon_q_other_box"), key=f"icon_qo_{key}_{qid}", max_chars=300)
+        out.append((q, guided.chosen(qid, value, other or "", L)))
+    return out
+
+
+def plain_segments(segments) -> list:
+    """Level 2 sentences as plain text with their [n] references (the download)."""
+    out = []
+    for seg in segments:
+        text = seg.text.strip()
+        if getattr(seg, "label", None):
+            text = f'{tr(f"icon_f_{seg.label}")}: {text}'
+        out.append(text + "".join(f"[{i + 1}]" for i in seg.cites))
+    return out
+
+
+def summary_parts(example, ident):
+    """(title, artist · date, [style, genre], one line on what it is) for the Level 2 card; None when unidentified."""
+    if example:
+        m = METADATA[example["file"]]
+        title, artist, year, style, genre = (m["title"], m["artist"], m.get("date", ""), m.get("style", ""),
+                                             m.get("genre", ""))
+    elif ident.get("recognised") and ident.get("artwork"):
+        a = ident["artwork"]
+        title, artist, year, style, genre = (a.get("title") or tr("untitled"), a.get("artist") or "",
+                                             str(a.get("year") or ""), a.get("style") or "", "")
+    else:
+        return None
+    who = " · ".join(x for x in (artist, i18n.date(L, year) if year else "") if x)
+    tags = [i18n.style(L, style) if style else "", i18n.genre(L, genre) if genre else ""]
+    return title, who, [t for t in tags if t], interp.summary_line(L, title, artist, year, style, genre)
+
+
+def interpretation_record(r, V, example, ident, data, summary, facts, docs, answers, text) -> interp.Record:
+    """Everything the download holds, in the page language. Kept in session state (this session only) so the tests
+    can check it; never written to disk or logged."""
+    line = summary[3] if summary else ""
+    if example:
+        m = METADATA[example["file"]]
+        art = [(tr("icon_title"), m["title"]), (tr("icon_artist"), m["artist"])]
+        art += [(tr("icon_date"), i18n.date(L, m["date"]))] if m.get("date") else []
+        art += [(tr("icon_style"), i18n.style(L, m["style"]))] if m.get("style") else []
+        art += [(tr("icon_genre"), i18n.genre(L, m["genre"]))] if m.get("genre") else []
+    else:
+        art = [(tr("dl_upload"), uploaded()["name"] if uploaded() else "")]
+        w = ident.get("artwork") if ident.get("recognised") else None
+        if w:
+            art += [(tr("icon_title"), w.get("title") or tr("untitled")), (tr("icon_artist"), w.get("artist") or "")]
+            art += [(tr("icon_date"), i18n.date(L, str(w["year"])))] if w.get("year") else []
+            art += [(tr("icon_style"), i18n.style(L, w["style"]))] if w.get("style") else []
+            who = ui.caption_text(w.get("artist") or "", w.get("title") or tr("untitled"), w.get("year") or "")
+            art.append((tr("dl_ident"), tr("icon_match", who=who, score=f'{ident["score"]:.3f}')
+                        if ident.get("score") is not None else tr("icon_match_exact", who=who)))
+        else:
+            art.append((tr("dl_ident"), tr("icon_not_recognised")))
+        if data is not None:
+            art.append((tr("dl_sha"), hashlib.sha256(data).hexdigest()))
+    a = dict(zip(inf.NAMES, r["attrs"]))
+    order = sorted(range(len(EMOS)), key=lambda i: -r["probs"][i])
+    attrs = ("；" if L == "zh" else "; ").join(f"{i18n.attribute(L, k)} {fmt_value(k, a[k])}" for k in KEY_ATTRS)
+    level1 = [(tr("icon_l1_palette"), join_list(f'{c["hex"]} {c["share"] * 100:.0f}%' for c in V["palette"])),
+              (tr("icon_l1_attrs"), i18n.description(L, r["description"])
+               + (f"（{attrs}）" if L == "zh" else f" ({attrs})")),
+              (tr("icon_l1_expr"), join_list(f"{emo(EMOS[i])} {r['probs'][i] * 100:.1f}%" for i in order))]
+    sources = [(d.title, d.url) for d in docs]
+    if example and METADATA[example["file"]].get("source"):
+        url = METADATA[example["file"]]["source"]
+        if url not in {u for _, u in sources}:
+            sources.append((tr("icon_source"), url))
+    return interp.Record(lang=L, made=datetime.date.today().isoformat(), artwork=art, summary=line,
+                         level1=level1, facts=facts, sources=sources, answers=answers, text=text, footer=tr("footer"))
+
+
+def session_reader():
+    """get(key, default) on this session's state that works outside the script run too (a deferred download runs
+    in another thread): the underlying SessionState, read key by key, no iteration and no script-runner hooks."""
+    from streamlit.runtime.scriptrunner import get_script_run_ctx
+    ctx = get_script_run_ctx()
+    state = getattr(getattr(ctx, "session_state", None), "_state", None)
+    if state is None:
+        return lambda k, default=None: ss.get(k, default)
+
+    def get(k, default=None):
+        try:
+            return state[k]
+        except KeyError:
+            return default
+    return get
+
+
+def download_interpretation(rec: interp.Record, group: str, example, data, key):
+    """'Download my interpretation': PDF and plain text, both made only when clicked (deferred), from the answers
+    and text as they are at the click (interp.latest: a text box commits as the button is pressed). Nothing is
+    kept on the server; without fpdf2 only the text file is offered."""
+    ss[f"icon_record_{key}"] = rec  # this session only (the tests read it)
+    ident = example["artwork_id"].split("/")[-1] if example else hashlib.sha256(data).hexdigest()[:12]
+    questions = [(tr(f"icon_q_{qid}"), qid, f"icon_q_{key}_{qid}", f"icon_qo_{key}_{qid}")
+                 for qid in guided.question_ids(group)]
+    get, run = session_reader(), ss.af_run
+    now = lambda: interp.latest(rec, get, f"icon_note_{key}", questions, "af_run", run)  # noqa: E731
+    pdf = interp.pdf_available()
+    with st.container(key="dl_row", horizontal=True, gap="small", vertical_alignment="center"):  # wraps on a phone
+        if pdf:
+            st.download_button(tr("dl_pdf"), data=lambda: interp.to_pdf(now()),
+                               file_name=interp.file_name(ident, "pdf"), mime="application/pdf", help=tr("dl_help"),
+                               key=f"dl_pdf_{key}", on_click="ignore", icon=":material/picture_as_pdf:", type="primary")
+        st.download_button(tr("dl_txt"), data=lambda: interp.to_text(now()).encode("utf-8"),
+                           file_name=interp.file_name(ident, "txt"), mime="text/plain", help=tr("dl_help"),
+                           key=f"dl_txt_{key}", on_click="ignore", icon=":material/description:")
+    if not pdf:
+        st.caption(tr("dl_no_pdf"))
 
 
 def provider_label() -> str:
@@ -339,6 +471,19 @@ def run(data: bytes):
         return analyse_bytes(*args)
 
 
+def decode_checked(data: bytes, what: str):
+    """-> ("ok", image) | ("too_large", None) | ("image", None); the failure is logged (never the file name)."""
+    try:
+        return "ok", core.load_upload(data)
+    except core.UploadTooLarge:
+        LOG.warning("upload rejected as too large: source=%s bytes=%d app_mode=%s", what, len(data), APP_MODE)
+        return "too_large", None
+    except Exception:
+        LOG.exception("image decoding failed: source=%s bytes=%d app_mode=%s cwd=%s", what, len(data), APP_MODE,
+                      Path.cwd())
+        return "image", None
+
+
 def analyse_checked(data: bytes, what: str):
     """Decode (in memory), then run the model; failures are logged with traceback and reported separately.
     what names the source for the log: an example's file name, or "upload" (an upload's file name is never logged).
@@ -347,15 +492,9 @@ def analyse_checked(data: bytes, what: str):
                       | ("image", None, None): not decodable as an image (error_image)
                       | ("model", None, None): weights missing, model loading or inference failed (error_model)
     """
-    try:
-        img = core.load_upload(data)
-    except core.UploadTooLarge:
-        LOG.warning("upload rejected as too large: source=%s bytes=%d app_mode=%s", what, len(data), APP_MODE)
-        return "too_large", None, None
-    except Exception:
-        LOG.exception("image decoding failed: source=%s bytes=%d app_mode=%s cwd=%s", what, len(data), APP_MODE,
-                      Path.cwd())
-        return "image", None, None
+    status, img = decode_checked(data, what)
+    if status != "ok":
+        return status, None, None
     stage = "inference" if not needs_engine(data) or "engine_ready" in ss else "model loading"
     try:
         r = run(data)
@@ -376,26 +515,56 @@ def pct_label(p):
 
 # ---------------------------------------------------------------- analyse
 def upload_key() -> str:
-    """The uploader's widget key. Picking a gallery example while a file is uploaded moves to a new, empty uploader
-    (Streamlit drops the old widget and its file), so one image is selected at a time."""
+    """The uploader's widget key. Each accepted upload moves to a new, empty uploader (Streamlit drops the old widget
+    and its file), so "Change image" opens an empty one and one image is selected at a time."""
     gen = ss.get("upload_gen", 0)
     return "upload" if gen == 0 else f"upload_{gen}"
 
 
 def uploaded():
-    return ss.get(upload_key())
+    """The current upload as {"name", "data"} (session memory only), or None. Kept in session state, not in the
+    uploader widget, because the uploader is replaced by a preview once an image is in."""
+    return ss.get("upload_file")
 
 
-def on_upload():  # a new upload replaces the selected example
-    ss.source = ("upload", None) if uploaded() is not None else None
-    ss.scroll_results = ss.source is not None
+def on_upload():  # a new upload replaces the selected example (and any earlier upload)
+    f = ss.get(upload_key())
+    ss.pop("upload_error", None)
+    if f is None:  # the empty uploader of "Change image" was cleared: keep the current image
+        return
+    data = f.getvalue()
+    status, _ = decode_checked(data, "upload")
+    if status != "ok":  # too large or not an image: not kept; the error shows with the upload box still there
+        ss.upload_error = status
+        return
+    ss.upload_file = {"name": f.name, "data": data}
+    ss.upload_gen = ss.get("upload_gen", 0) + 1
+    ss.upload_changing = False
+    ss.source = ("upload", None)
+    ss.scroll_results = True
+
+
+def change_upload():
+    ss.upload_changing = True
+
+
+def cancel_change():
+    ss.upload_changing = False
+
+
+def remove_upload():
+    ss.pop("upload_file", None)
+    ss.upload_changing = False
+    ss.upload_gen = ss.get("upload_gen", 0) + 1
+    if ss.source and ss.source[0] == "upload":
+        ss.source = None
 
 
 def pick_example(i):  # a gallery example replaces the uploaded file
     ss.source = ("example", i)
     ss.scroll_results = True
-    if uploaded() is not None:
-        ss.upload_gen = ss.get("upload_gen", 0) + 1
+    ss.pop("upload_file", None)
+    ss.upload_changing = False
 
 
 SCROLL_JS = """<script>setTimeout(() => {
@@ -440,11 +609,46 @@ def upload_bar():
             return
         c1, c2 = st.columns([3, 2], gap="large")
         with c1:
-            with st.container(key="dropzone_top"):
-                st.file_uploader(tr("upload_change"), type=UPLOAD_TYPES, help=tr("upload_help", formats=FORMATS),
-                                 key=upload_key(), on_change=on_upload)
+            up = uploaded()
+            if up is not None and not ss.get("upload_changing"):  # the image replaces the upload box
+                upload_preview(up)
+            else:
+                with st.container(key="dropzone_top"):
+                    st.file_uploader(tr("upload_change"), type=UPLOAD_TYPES, help=tr("upload_help", formats=FORMATS),
+                                     key=upload_key(), on_change=on_upload)
+                if up is not None:  # "Change image" opened an empty uploader: the current image stays until replaced
+                    st.button(tr("upload_cancel"), key="upload_cancel", on_click=cancel_change, type="tertiary")
         with c2:
             st.markdown(scope_html(), unsafe_allow_html=True)
+
+
+@st.cache_data(show_spinner=False, max_entries=8)
+def preview_uri(data: bytes) -> str:
+    """A small square JPEG thumbnail as a data URI (decoded in memory, like the analysis)."""
+    try:
+        im = core.load_upload(data).convert("RGB")
+    except Exception:  # noqa: BLE001  (the analysis reports an undecodable file; the preview just stays empty)
+        return ""
+    im.thumbnail((240, 240))
+    b = io.BytesIO(); im.save(b, "JPEG", quality=85)
+    return "data:image/jpeg;base64," + base64.b64encode(b.getvalue()).decode()
+
+
+def upload_preview(up):
+    """The uploaded image in place of the upload box, with small "Change image" and "Remove" buttons."""
+    with st.container(key="upload_preview"):
+        a, b = st.columns([1, 4], gap="small")
+        with a:
+            uri = preview_uri(up["data"])
+            st.markdown(f'<img class="af-upthumb" src="{uri}" alt="{ui.esc(tr("alt_upload"))}">' if uri else
+                        '<div class="af-upthumb"></div>', unsafe_allow_html=True)
+        with b:
+            st.markdown(f'<p class="af-caption" style="margin:0">{ui.esc(tr("upload_current"))}</p>'
+                        f'<p class="af-upname">{ui.esc(up["name"])}</p>', unsafe_allow_html=True)
+            with st.container(key="upload_actions", horizontal=True, gap="small"):  # wraps on a phone
+                st.button(tr("upload_change_btn"), key="upload_change", on_click=change_upload,
+                          icon=":material/swap_horiz:")
+                st.button(tr("upload_remove"), key="upload_remove", on_click=remove_upload, icon=":material/close:")
 
 
 def gallery():
@@ -455,31 +659,61 @@ def gallery():
                         format_func=lambda k: tr("filter_all") if k == "all" else emo(k))
     shown = [i for i, ex in enumerate(EXAMPLES) if pick in (None, "all") or ex["annotator_top"] == pick]
     current = ss.source[1] if ss.source and ss.source[0] == "example" else None
-    with st.container(key="gallery"):
-        for i in shown:
-            ex = EXAMPLES[i]
-            artist, title, year = parts(ex)
-            cap = ui.caption_text(artist, title, year)
-            top = ex["annotator_top"]
-            with st.container(key=f"card_{i}"):
-                st.markdown(ui.gallery_card(thumb_uri(ex["path"]), cap, artist, title, year, ui.PALETTE[M][top],
-                                            tr("card_viewers", emotion=emo(top), pct=f'{ex["annotators"][top] * 100:.0f}%'),
-                                            tr("card_selected") if i == current else None), unsafe_allow_html=True)
-                st.button(tr("card_label", caption=cap), key=f"ex_{i}", on_click=pick_example, args=(i,),
-                          width="stretch")  # stretched over the whole card (ui.css)
+    every = ss.get("gallery_all", False)
+    # at most 2 rows until "Show more" (6 / 3 / 2 per row by the column's width: ui.css hides the rest)
+    with st.container(key="gallery_wrap_all" if every else "gallery_wrap_less"):
+        with st.container(key="gallery"):
+            for i in shown:
+                ex = EXAMPLES[i]
+                artist, title, year = parts(ex)
+                cap = ui.caption_text(artist, title, year)
+                top = ex["annotator_top"]
+                with st.container(key=f"card_{i}"):
+                    st.markdown(ui.gallery_card(thumb_uri(ex["path"]), cap, artist, title, year, ui.PALETTE[M][top],
+                                                tr("card_viewers", emotion=emo(top),
+                                                   pct=f'{ex["annotators"][top] * 100:.0f}%'),
+                                                tr("card_selected") if i == current else None), unsafe_allow_html=True)
+                    st.button(tr("card_label", caption=cap), key=f"ex_{i}", on_click=pick_example, args=(i,),
+                              width="stretch")  # stretched over the whole card (ui.css)
+        if every or len(shown) > GALLERY_ROWS * 2:  # 2 rows of 2 (phone) is the fewest shown before "Show more"
+            with st.container(key="gallery_more"):
+                st.button(tr("gallery_less" if every else "gallery_more"), key="gallery_toggle",
+                          on_click=lambda: ss.update(gallery_all=not every),
+                          icon=":material/expand_less:" if every else ":material/expand_more:")
+            if not every:  # no hidden cards at this width: no button
+                st.markdown(gallery_more_css(len(shown)), unsafe_allow_html=True)
+
+
+GALLERY_ROWS = 2
+GALLERY_COLUMNS = ((0, 2), (420, 3), (880, 6))  # (main column width from, cards per row): ui.css container queries
+
+
+def gallery_more_css(n: int) -> str:
+    """Hide "Show more" at the widths where all n cards fit in GALLERY_ROWS rows."""
+    rules = []
+    for j, (lo, cols) in enumerate(GALLERY_COLUMNS):
+        if n <= cols * GALLERY_ROWS:
+            hi = GALLERY_COLUMNS[j + 1][0] - .02 if j + 1 < len(GALLERY_COLUMNS) else None
+            q = " and ".join([f"(min-width: {lo}px)"] + ([f"(max-width: {hi}px)"] if hi else []))
+            rules.append(f"@container afgal {q} {{ .st-key-gallery_more {{ display: none; }} }}")
+    return f"<style>{''.join(rules)}</style>"
 
 
 def page_analyse():
     upload_bar()
+    if "upload_error" in ss and ss.get(upload_key()) is not None:  # the rejected file is still in the upload box
+        st.error(tr(ERRORS[ss.upload_error]))
     src = ss.source
     if src is not None and src[0] == "upload" and uploaded() is None:
         src = ss.source = None
+    if src is None and uploaded() is not None:  # e.g. after "Change image" then "Cancel"
+        src = ss.source = ("upload", None)
     if src is None:  # empty state: the collection under the upload bar
         gallery()
         return
     example = None
     if src[0] == "upload":
-        data = uploaded().getvalue()
+        data = uploaded()["data"]
     else:
         example = EXAMPLES[src[1]]
         data = file_bytes(example["path"])
@@ -550,7 +784,7 @@ def results(data, img, r, example):
     sentiments = [i18n.sentiment(L, inf.SENTIMENT[e]) for e in EMOS]
     with st.container(key="results"):
         showing = (tr("showing_example", caption=caption(example)) if example else
-                   tr("showing_upload", name=uploaded().name if uploaded() is not None else ""))
+                   tr("showing_upload", name=uploaded()["name"] if uploaded() is not None else ""))
         st.markdown(f'<div class="af-showing">{ui.esc(showing)}</div>', unsafe_allow_html=True)
         left, right = st.columns([5, 7], gap="large")
         with left:
@@ -781,7 +1015,7 @@ def sources_html(docs, failed) -> str:
                                                 f'{ui.esc(d.url)}</a>' if d.url else "") + "</li>" for d in docs)
     miss = (f'<p class="af-muted" style="margin:.3rem 0 0 0">{ui.esc(tr("icon_sources_failed", names=join_list(failed)))}'
             f'</p>') if failed else ""
-    return f'<div class="af-section">{ui.esc(tr("icon_sources_h"))}</div><ol class="af-sources">{items}</ol>{miss}'
+    return ui.details(tr("icon_sources_n", n=len(docs)), f'<ol class="af-sources">{items}</ol>{miss}')
 
 
 def icon_ai(img, r, V, ident, key, data=None):
@@ -833,6 +1067,8 @@ def identification_html(ident, example) -> str:
     nxt = ident.get("next")
     nxt_html = (f'<p class="af-muted" style="margin:.2rem 0 0 0">'
                 f'{ui.esc(tr("icon_match_next", who=who_of(nxt), score=f"{nxt["score"]:.3f}"))}</p>') if nxt else ""
+    if ident["recognised"] and ident.get("score") is None:  # the same file as a gallery example (by its SHA-256)
+        return f'<p style="margin:0"><b>{ui.esc(tr("icon_match_exact", who=who_of(ident["artwork"])))}</b></p>'
     if ident["recognised"]:
         a = ident["artwork"]
         score, t, m = f'{ident["score"]:.3f}', f"{ICON_THRESHOLD:.2f}", f"{ICON_MARGIN:.2f}"
@@ -852,9 +1088,12 @@ def identification_html(ident, example) -> str:
 
 
 def iconology(r, V, example, key, data=None, img=None):
-    """Panofsky's three levels: an automatic pre-iconographic description; the identification, metadata, possible
-    subjects (uploads, CLIP zero-shot) and what the sources record, in cited sentences; guided questions above
-    the participant's own interpretation (a text box that is never stored, logged or downloaded)."""
+    """Panofsky's three levels: an automatic pre-iconographic description; Level 2 opens with a plain-language card
+    (title, artist, year, style and genre, one line on what it is), then the identification, possible subjects
+    (uploads, CLIP zero-shot) and what the sources record, in cited sentences, with the sources collapsed; Level 3
+    asks guided questions as choices (with "Not sure" and "Other…"), above the participant's own interpretation.
+    Answers and text stay in session memory; "Download my interpretation" hands them to the browser as a PDF or
+    text file and nothing is stored on the server."""
     with st.container(key="iconology"):
         section(tr("icon_h"), tr("icon_intro"))
         pal = V["palette"]
@@ -869,19 +1108,16 @@ def iconology(r, V, example, key, data=None, img=None):
                  + f'<p class="af-muted" style="margin:.1rem 0">{ui.esc(attrs)}</p>'
                  + f'<div class="af-section">{ui.esc(tr("icon_l1_expr"))}</div><p style="margin:.1rem 0">{ui.esc(expr)}</p>')
         st.markdown(ui.level(tr("icon_l1_h"), tr("icon_l1_x"), inner), unsafe_allow_html=True)
-        if example:
-            m = METADATA[example["file"]]
-            rows = [(tr("icon_title"), m["title"]), (tr("icon_artist"), m["artist"])]
-            rows += [(tr("icon_date"), i18n.date(L, m["date"]))] if m.get("date") else []
-            rows += [(tr("icon_style"), i18n.style(L, m["style"]))] if m.get("style") else []
-            rows += [(tr("icon_genre"), i18n.genre(L, m["genre"]))] if m.get("genre") else []
-            src = (f'<div class="af-muted"><a href="{ui.esc(m["source"])}" target="_blank" rel="noopener">'
-                   f'{ui.esc(tr("icon_source"))}</a></div>') if m.get("source") else ""
-            l2 = ui.definition_list(rows) + f'<p style="margin:.4rem 0 .3rem 0"><b>{ui.esc(tr("icon_l2_note"))}</b></p>' + src
         ident = identify(data, r, example) if data is not None else icon.known(example) if example else \
             {"recognised": False, "score": None, "artwork": None}
+        summary = summary_parts(example, ident)
+        if summary:  # the plain-language card first: title, artist and year, style and genre, what it is
+            title, who, tags, line = summary
+            l2 = ui.summary_card(tr("icon_sum_eyebrow"), title, who, tags, line)
+        else:
+            l2 = ui.summary_card(tr("icon_sum_eyebrow"), tr("icon_not_recognised"))
         if not example:
-            l2 = identification_html(ident, example)
+            l2 += identification_html(ident, example)
         # possible subjects: uploads only, CLIP zero-shot on this server (no network)
         subs = icon.possible_subjects(icon_subjects(), r.get("embedding")) if example is None else []
         if not ident["recognised"]:  # an identified work: in an expander under its sources (below)
@@ -901,6 +1137,7 @@ def iconology(r, V, example, key, data=None, img=None):
         # the default (no model): the sources are looked up straight away, titles and artists only, never the image
         lookup = ICON_SOURCES and (not llm or consent)
         ai = icon_ai(img, r, V, ident, key, data) if llm and consent and img is not None else None
+        facts, docs = [], []  # for the download: [(heading, [sentences])], the documents they cite
         if ai:  # ICON_LLM only: the model's draft (kept code path, off by default)
             analysis, docs, failed = ai
             if analysis.template:
@@ -911,41 +1148,56 @@ def iconology(r, V, example, key, data=None, img=None):
                 empty = ""
             body = cited_html(analysis.level2, docs) if analysis.level2 else \
                 (f'<p class="af-muted" style="margin:.2rem 0">{ui.esc(empty)}</p>' if empty else "")
+            docs = [d for d in docs if d.kind != "level1"] if ident["recognised"] else []
             l2 += (f'<div class="af-section">{ui.esc(head)}</div>' + icon_ai_status(analysis) + body
-                   + (sources_html([d for d in docs if d.kind != "level1"], failed) if ident["recognised"] else ""))
+                   + (sources_html(docs, failed) if docs else ""))
+            facts = [(head, plain_segments(analysis.level2))] if analysis.level2 else []
         elif lookup:  # Level 2 from the sources by templates (no model)
             works, failed = icon_lookup(ident, key)
             if works:
                 blocks, docs = icon.compose_level2(works, L, icon_subjects())
-                similar = (f'<p class="af-muted" style="margin:.2rem 0">'
-                           f'{ui.esc(tr("icon_l2_similar_x", k=len(works)))}</p>') if works[0][2] else ""
+                similar = ui.caption(tr("icon_l2_similar_x", k=len(works))) if works[0][2] else ""
                 l2 += (f'<div class="af-section">{ui.esc(tr("icon_l2_src_h"))}</div>' + similar
                        + facts_html(blocks, docs) + sources_html(docs, failed))
+                facts = [(blk.head, plain_segments(blk.segments)) for blk in blocks]
                 if not works[0][2]:
                     notations = icon.block_notations([w for _, w, _ in works])
             else:
-                l2 += f'<p class="af-muted" style="margin:.3rem 0">{ui.esc(tr("icon_l2_no_works"))}</p>'
+                l2 += ui.caption(tr("icon_l2_no_works"))
+        if example:
+            m = METADATA[example["file"]]
+            if m.get("source"):
+                l2 += (f'<p class="af-caption"><a href="{ui.esc(m["source"])}" target="_blank" rel="noopener">'
+                       f'{ui.esc(tr("icon_source"))}</a></p>')
+            l2 += ui.caption(tr("icon_l2_note"))
         if lookup:
-            l2 += f'<p class="af-muted" style="margin:.3rem 0 0 0">{ui.esc(tr("icon_ai_x_template"))}</p>'
+            l2 += ui.caption(tr("icon_ai_x_template"))
         st.markdown(ui.level(tr("icon_l2_h"), tr("icon_l2_x"), l2), unsafe_allow_html=True)
         if subs and ident["recognised"]:  # secondary once the artwork is known: collapsed, under its sources
             with st.expander(tr("icon_subj_h"), expanded=False):
                 st.markdown(subjects_html(subs, heading=False), unsafe_allow_html=True)
-        l3 = questions_html(*guided_group(example, subs, notations))
-        if ai:
-            if analysis.level3:
-                l3 += (f'<div class="af-section">{ui.esc(tr("icon_ai_l3"))}</div>'
-                       f'<p class="af-muted" style="margin:0 0 .3rem 0">{ui.esc(tr("icon_ai_l3_x"))}</p>'
-                       + cited_html(analysis.level3, docs))
-            elif analysis.template:
-                l3 += f'<p class="af-muted" style="margin:0 0 .5rem 0">{ui.esc(tr("icon_tpl_l3_none"))}</p>'
-            elif not analysis.error:
-                l3 += f'<p class="af-muted" style="margin:0 0 .5rem 0">{ui.esc(tr("icon_ai_l3_none"))}</p>'
-        st.markdown(ui.level(tr("icon_l3_h"), tr("icon_l3_x"),
-                             l3 + f'<span class="af-private">{ui.esc(tr("icon_l3_private"))}</span>'),
-                    unsafe_allow_html=True)
-        # session memory only: not part of the JSON record, never logged or saved anywhere
-        st.text_area(tr("icon_l3_box"), key=f"icon_note_{key}", max_chars=3000, height=120)
+        group, why = guided_group(example, subs, notations)
+        with st.container(key="icon_l3"):
+            l3 = ui.caption(tr("icon_q_for", group=tr(f"icon_qg_{group}")) + (f" ({why})" if why else ""))
+            if ai:
+                if analysis.level3:
+                    l3 += (f'<div class="af-section">{ui.esc(tr("icon_ai_l3"))}</div>'
+                           f'<p class="af-muted" style="margin:0 0 .3rem 0">{ui.esc(tr("icon_ai_l3_x"))}</p>'
+                           + cited_html(analysis.level3, docs))
+                elif analysis.template:
+                    l3 += f'<p class="af-muted" style="margin:0 0 .5rem 0">{ui.esc(tr("icon_tpl_l3_none"))}</p>'
+                elif not analysis.error:
+                    l3 += f'<p class="af-muted" style="margin:0 0 .5rem 0">{ui.esc(tr("icon_ai_l3_none"))}</p>'
+            st.markdown(ui.level(tr("icon_l3_h"), tr("icon_l3_x"),
+                                 l3 + f'<div class="af-section" style="margin-top:.6rem">{ui.esc(tr("icon_q_h"))}</div>'),
+                        unsafe_allow_html=True)
+            answers = question_widgets(group, key)
+            # session memory only: not part of the JSON record, never logged or saved anywhere
+            st.text_area(tr("icon_l3_box"), key=f"icon_note_{key}", max_chars=3000, height=120)
+            st.markdown(f'<span class="af-private">{ui.esc(tr("icon_l3_private"))}</span>', unsafe_allow_html=True)
+            rec = interpretation_record(r, V, example, ident, data, summary, facts, docs, answers,
+                                        ss.get(f"icon_note_{key}", ""))
+            download_interpretation(rec, group, example, data, key)
 
 
 def aesthetics(attrs, description, V):
@@ -1092,6 +1344,7 @@ def page_about():
 
 
 {"analyse": page_analyse, "compare": page_compare, "about": page_about}[ss.page]()
+st.markdown(ui.footer(tr("footer")), unsafe_allow_html=True)  # every page
 with st.sidebar:
     if "engine_ready" in ss:
         st.caption(tr("device", device=engine().device.type.upper()))

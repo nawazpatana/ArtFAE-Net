@@ -35,7 +35,7 @@ from pathlib import Path
 
 APP_DIR = Path(__file__).resolve().parents[1] / "app"
 SUPPORTED_PYTHONS = ("3.12", "3.13")  # = the torch lines in streamlit_cloud/requirements.txt (tests/test_cloud_assets.py)
-OWN_MODULES = ("core", "i18n", "ui", "gallery", "inference", "visual", "iconography")  # app/*.py modules the app imports by name
+OWN_MODULES = ("core", "i18n", "ui", "gallery", "inference", "visual", "iconography", "guided", "interpretation")  # app/*.py modules the app imports by name
 _STATE = "_artfae_module_stamps"  # survives Streamlit's reruns: {module name: (mtime_ns, size) at import}
 
 

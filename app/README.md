@@ -128,8 +128,12 @@ JPEG decoding uses (both sides stay at least 512 px), never written to disk, and
     ArtEmis artwork and its similarity, or "Artwork not recognised", and for an upload three possible Iconclass
     subjects (not verified) from CLIP (Level 2); an optional source lookup, off by default, after which Level 2
     states what the sources record in cited sentences (no AI model; see "Iconography: Levels 2 and 3" below);
-    questions suited to the subject to guide the viewer's own interpretation (Level 3); and a private box for that
-    interpretation, which is never saved, logged or downloaded.
+    questions suited to the subject to guide the viewer's own interpretation (Level 3), each answered by choosing
+    (with "Not sure" and "Other…"); and a box for that interpretation. Nothing of Level 3 is stored on the server
+    or logged; "Download my interpretation" hands the artwork, Level 1, the Level 2 sources, the chosen answers and
+    the text to the viewer's browser as a PDF (fpdf2 with Noto Sans TC, `app/assets/fonts/`) or a .txt file.
+    Level 2 opens with a plain-language card (title, artist and year, style and genre, one line on what the work
+    is), and its sources are collapsed under the cited sentences.
 
   The examples come from the ArtEmis *validation* split and were chosen by annotator agreement only,
   never by model accuracy. No test images are included.
@@ -310,7 +314,12 @@ English, with the Chinese name from the curated list where the notation is in it
 **Level 3: guided questions.** Above the viewer's own box, three questions suited to the subject (biblical, saints,
 mythology, landscape, everyday life, history, portrait, still life, or general), chosen from the Iconclass
 notation Wikidata records for the identified work, else the gallery example's WikiArt genre, else the upload's
-most likely possible subject (said so on the page), else general questions.
+most likely possible subject (said so on the page), else general questions. Each question is answered by
+choosing: radio buttons for one answer or chips for several, with answers suited to it (`app/guided.py`, both
+languages; e.g. "Who was the portrait made for?" → Sitter / Family / Institution / Artist), then "Not sure" and
+"Other…", which opens a text field. The choices and the text stay in the session; "Download my interpretation"
+(`app/interpretation.py`) builds the PDF or text file only when its button is clicked, reading the answers as they
+are at that moment, and keeps nothing on the server. Without fpdf2 only the text file is offered.
 
 **LLM draft (disabled).** The earlier AI draft of Levels 2 and 3 is kept in the code but off unless
 `ICON_LLM_ENABLED` is `true` (environment, else `.streamlit/secrets.toml`); a Gemini key alone does not turn it on.
