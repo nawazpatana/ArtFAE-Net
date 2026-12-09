@@ -39,10 +39,10 @@ Keep the config and cache identical on resume; configuration drift is rejected. 
 
 ```bash
 /workspace/.venv/bin/python scripts/compare_experiments.py --plots --output results/comparison_new
-/workspace/.venv/bin/python scripts/evaluate_evidence.py --checkpoint results/m1_seed42/best.pt --image clean_artemis/images/KNOWN_VALIDATION_ARTWORK.jpg --output results/evidence_new --random-repeats 10
+/workspace/.venv/bin/python scripts/evaluate_evidence.py --checkpoint results/m1_seed42/best.pt --image data/raw/wikiart/images/KNOWN_VALIDATION_ARTWORK.jpg --output results/evidence_new --random-repeats 10
 ```
 
-> **Images (2026-11-06):** `data/images/` was moved to quarantine (`/workspace/_to_delete/ArtFAE-Net/data/images/`). Pick validation images from `clean_artemis/images/` or `/workspace/datasets/ArtEmis-20k-v2/ArtEmis-20k-GPU/images/`; see `README.md` and `PROJECT_INDEX.md`.
+> **Images (2026-11-06):** `data/images/` was moved to quarantine (`/workspace/_to_delete/ArtFAE-Net/data/images/`). Pick validation images from `data/raw/wikiart/images/` (then `clean_artemis/images/`) or `/workspace/datasets/ArtEmis-20k-v2/ArtEmis-20k-GPU/images/`; see `README.md` and `PROJECT_INDEX.md`.
 
 Evidence evaluation uses budgets 10%, 20%, 30%, 50%, mean-color and blur replacement, and matched random region counts. It reports deletion drops and random-control advantages. Images must belong to a permitted non-test demonstration set. Attention overlays alone are not faithfulness evidence. Statistical comparisons must pair artwork IDs before using `paired_bootstrap`; run means and standard deviations require genuinely independent seeds.
 
@@ -52,7 +52,7 @@ During the recorded two-day booking, first run:
 
 ```bash
 /workspace/.venv/bin/python scripts/gpu_smoke.py --output results/gpu_smoke_20261023 --booking-start '2026-10-23T00:00:00+08:00' --booking-end '2026-10-25T00:00:00+08:00'
-/workspace/.venv/bin/python scripts/artfae_cli.py train --cache results/features_clip_v1_20261022 --config configs/m1.yaml --output results/m1_seed42_20261023 --device cuda --booking-start '2026-10-23T00:00:00+08:00' --booking-end '2026-10-25T00:00:00+08:00'
+/workspace/.venv/bin/python scripts/artfae_cli.py train --cache data/features/clip-vit-b32/v1_20261022 --config configs/m1.yaml --output results/m1_seed42_20261023 --device cuda --booking-start '2026-10-23T00:00:00+08:00' --booking-end '2026-10-25T00:00:00+08:00'
 ```
 
 The smoke command runs frozen CLIP on four training images, three AGF/ECSA optimizer steps, and a checkpoint round trip. It rejects execution before the booking starts. Full M1 training and research ablations remain pending until this check passes inside the booking.
@@ -70,7 +70,7 @@ This command passed `--help`, synthetic guard tests, and a complete synthetic en
 ## CPU seed replications and frozen ResNet
 
 ```bash
-/workspace/.venv/bin/python scripts/run_cpu_baselines.py --cache results/features_clip_v1_20261022 --output results/new_replications --seeds 43 44
+/workspace/.venv/bin/python scripts/run_cpu_baselines.py --cache data/features/clip-vit-b32/v1_20261022 --output results/new_replications --seeds 43 44
 /workspace/.venv/bin/python scripts/train_resnet.py --output results/new_frozen_resnet --freeze-backbone --cache-features
 ```
 

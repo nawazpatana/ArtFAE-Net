@@ -4,8 +4,8 @@ artworks plus their metadata, for the iconological reading's artwork identificat
 The embeddings are the projected global CLIP embeddings the app already computes for every image
 (inference.encode -> "g"), so an upload is compared with the index by a single dot product.
 
-Sources, per split (train, val, test of data/artemis_balanced):
-  features_l14/<split>/global.npy   reused when present (row i = row i of the split manifest), no CLIP run
+Sources, per split (train, val, test of data/processed/artemis_balanced):
+  data/features/clip-vit-l14-336/artemis_balanced/<split>/global.npy   reused when present (row i = row i of the split manifest), no CLIP run
   the manifest's image_path column  encoded with CLIP only for splits without features (needs torch + the cached
                                     checkpoint; same load_image as artfae_balance.extract_features_backbone)
 Rows are de-duplicated by ArtEmis artwork ID (the balanced train split repeats artworks).
@@ -30,6 +30,7 @@ sys.path[:0] = [str(ROOT / "app"), str(ROOT), str(ROOT / "src")]
 import core  # noqa: E402  (torch-free)
 import ui  # noqa: E402  (ui.artwork_parts: the slug rules the gallery uses)
 import iconography as icon  # noqa: E402  (save_index: the file format the app reads)
+from artfae_balance.paths import moved  # noqa: E402  (data layout of 2026-12-09)
 
 SPLITS = ("train", "val", "test")
 OUT = core.ASSETS / "wikiart_index.npz"
@@ -91,8 +92,8 @@ def calibration_report(E: np.ndarray, ids) -> None:
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--features", default=str(ROOT / "features_l14"))
-    ap.add_argument("--manifests", default=str(ROOT / "data/artemis_balanced"))
+    ap.add_argument("--features", default=str(ROOT / moved("features_l14")))
+    ap.add_argument("--manifests", default=str(ROOT / moved("data/artemis_balanced")))
     ap.add_argument("--out", default=str(OUT))
     ap.add_argument("--calibrate", action="store_true", help="print the nearest-neighbour similarity distribution")
     a = ap.parse_args()
@@ -113,7 +114,7 @@ def main():
             print(f"{split}: {len(df):,} rows, reusing {feat}")
         else:
             print(f"{split}: no {feat}; encoding {len(df):,} images with {clip}")
-            G = encode_images(df["image_path"].tolist(), clip)
+            G = encode_images([str(ROOT / moved(p)) for p in df["image_path"]], clip)
         keep = ~df["artwork_id"].duplicated().to_numpy()
         frames.append(df[keep]); embs.append(np.asarray(G[keep], np.float32))
     if not frames:

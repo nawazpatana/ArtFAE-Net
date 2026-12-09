@@ -9,7 +9,7 @@ All figures below are validation results on the custom pilot split, not final te
 | B4 CLIP + attribute text | `cpu_baselines_20261022/B4` | 20 | 16 | 0.332499 | 0.522454 | 1.777088 |
 | B5 simple three-branch fusion | `cpu_baselines_20261022/B5` | 18, early stopped | 13 | 0.325448 | 0.519787 | 1.778425 |
 
-B3–B5 used seed 42, AdamW LR 3e-4, weight decay 0.01, batch size 32, cosine scheduling, a maximum 20 epochs, patience 5, and validation macro-F1 selection. Frozen features were extracted on CPU in float32. The shared completed cache is `results/features_clip_v1_20261022` (14,000 train and 3,000 validation artworks; full patch tokens retained). No GPU work was performed.
+B3–B5 used seed 42, AdamW LR 3e-4, weight decay 0.01, batch size 32, cosine scheduling, a maximum 20 epochs, patience 5, and validation macro-F1 selection. Frozen features were extracted on CPU in float32. The shared completed cache is `results/features_clip_v1_20261022` (since 2026-12-09 `data/features/clip-vit-b32/v1_20261022`) (14,000 train and 3,000 validation artworks; full patch tokens retained). No GPU work was performed.
 
 The historical B2 used a linear head, LR 1e-3, 30 epochs, and minimum validation CE selection; B3–B5 use MLP heads and a different optimization/selection budget. Therefore these comparisons do not isolate the causal effect of adding attributes. B2 was not retrained or overwritten. B4 has the highest observed validation macro-F1 among these completed runs; it is not a final selected test model, and repeated-seed robustness is unknown.
 

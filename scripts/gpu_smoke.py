@@ -14,7 +14,7 @@ from artfae.training.checkpoint import save,load
 
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--data-dir',type=Path,default=Path('data'));p.add_argument('--output',type=Path,required=True);p.add_argument('--booking-start',required=True);p.add_argument('--booking-end',required=True);p.set_defaults(device='cuda');args=p.parse_args()
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--data-dir',type=Path,default=Path('data/processed'));p.add_argument('--output',type=Path,required=True);p.add_argument('--booking-start',required=True);p.add_argument('--booking-end',required=True);p.set_defaults(device='cuda');args=p.parse_args()
     device=device_for(args);torch.manual_seed(42);args.output.mkdir(parents=True,exist_ok=False);start=time.monotonic()
     rows=read_manifest(args.data_dir/'train_artworks.csv',args.data_dir)[:4];encoder,processor=backbone();encoder.to(device)
     g,a,t,patches=encode(encoder,processor,[open_image(r['path']) for r in rows],device);del encoder

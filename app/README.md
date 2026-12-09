@@ -199,7 +199,7 @@ print(r["top"], dict(zip(inf.EMOTIONS, r["probs"].round(3))))
 
 **Artwork identification.** An upload's CLIP ViT-L/14@336 image embedding (the one the emotion model already
 computes) is compared by cosine similarity with an index of the 49,011 ArtEmis artworks in
-`data/artemis_balanced` (train, val, test). The closest artwork is shown with its similarity if that is at or
+`data/processed/artemis_balanced` (train, val, test). The closest artwork is shown with its similarity if that is at or
 above the threshold **and** at least `ICON_MATCH_MARGIN` (default 0.02) ahead of the nearest *different* artwork;
 otherwise the app says "Artwork not recognised". Index entries within 0.97 of the top match are the same image filed
 twice in WikiArt and are skipped when finding that nearest different artwork. The page also shows the nearest
@@ -221,11 +221,11 @@ The index is **not in git** (`app/assets/wikiart_index.npz`, about 72 MB; listed
 bundle). Build it once, from the repository root:
 
 ```bash
-/workspace/.venv/bin/python scripts/build_wikiart_index.py              # reuses features_l14/, about 10 s
+/workspace/.venv/bin/python scripts/build_wikiart_index.py              # reuses the L/14 features, about 10 s
 /workspace/.venv/bin/python scripts/build_wikiart_index.py --calibrate  # also prints the similarity table
 ```
 
-The script reuses `features_l14/{train,val,test}/global.npy` and encodes images with CLIP only for a split that
+The script reuses `data/features/clip-vit-l14-336/artemis_balanced/{train,val,test}/global.npy` and encodes images with CLIP only for a split that
 has no features (that needs torch, the cached checkpoint and the manifest's `image_path` files). Without the
 index, or with one from another CLIP, every upload is "not recognised"; the app does not fail.
 

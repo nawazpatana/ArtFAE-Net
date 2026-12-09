@@ -4,6 +4,8 @@ Maps every folder to the claim of the paper it supports, and keeps the provenanc
 
 **Layout change on 2026-12-09.** `runs/` became `experiments/runs/`; the paper-final tables moved to `results/`;
 `remaining_experiments/` became `experiments/remaining_experiments/`; `artfae_balance/` became `src/artfae_balance/`.
+The datasets and feature caches moved into `data/raw/`, `data/processed/` and `data/features/<model>/` (see
+`data/README.md`).
 The full old → new list is in [`path_changes_2026-12-09.md`](path_changes_2026-12-09.md). The `final_selection*.txt`
 files record exact relative paths and SHA-256 hashes, written before the change: they were not edited (the
 pre-registered `results/final_selection_v3.txt` is byte-identical). Read their `runs/...` paths through
@@ -26,17 +28,17 @@ Paper: `paper/main.tex`, built with `tectonic` (TeX packages cached in `~/.cache
 | `experiments/runs/revision_B/` | phase B: dedup sensitivity, ablations, artist holdout, fresh-holdout build code, features and logs | §3.3 fresh holdout, §6.2, §6.3 |
 | `experiments/runs/app_diagnosis/` | diagnosis of the demo app labelling dark paintings as anger (`REPORT.md`); `app_before/` holds the old app assets for rollback | demo app |
 | `src/`, `src/artfae_balance/`, `scripts/`, `scripts/build_balanced_artemis.py`, `pyproject.toml` | model, training, feature extraction, dataset balancing | §4 Method |
-| `artemis_official_data/` | official ArtEmis release v0 annotations | §3.1 |
-| `archive/images/` (= `clean_artemis/images/`, a symlink) | 49,011 cleaned WikiArt images used by every split | §3 |
+| `data/raw/artemis/` (was `artemis_official_data/official_data/`) | official ArtEmis release v0 annotations | §3.1 |
+| `data/raw/wikiart/images/` (was `archive/images/`; `data/processed/clean_artemis/images/`, was `clean_artemis/images/`, is a symlink to it) | 49,011 cleaned WikiArt images used by every split | §3 |
 | `/workspace/wikiart_full/wikiart/` | full WikiArt (81,446 files), source of the fresh holdout | §3.3 |
 | `Data/artemis_full_v1_20261031/` | cleaned annotations, quality flags, duplicate groups, exclusions (images are in `clean_artemis/images/`). **Missing since before 2026-11-08 00:00 UTC; being restored from the owner's laptop** (see 2026-11-12 below) | §3.4 known data issues |
-| `data/paper_split/`, `data/artemis_balanced/` | the v2 20K val/test split used for every reported val/test number (`paper_split` image paths are relative to the v2 package) | §3.2 |
-| `data/paper14k/`, `features_paper14k/` | paper-14K training set and its features (R0n) | §4.7 baselines |
-| `data/artemis_balanced_30k/`, `data/artemis_balanced_locked20k/`, `data/{train,val,test}_artworks.csv`, `data/artworks_20k.csv` | superseded and v1 manifests, kept as "already used" lists for holdout eligibility | §3.3 |
-| `data/images_unique_backup/` | the 4 v1 images not in `clean_artemis/images/` (see note below) | provenance |
+| `data/processed/paper_split/`, `data/processed/artemis_balanced/` (were `data/paper_split/`, `data/artemis_balanced/`) | the v2 20K val/test split used for every reported val/test number (`paper_split` image paths are relative to the v2 package) | §3.2 |
+| `data/processed/paper14k/`, `data/features/clip-vit-b32/paper14k/` (were `data/paper14k/`, `features_paper14k/`) | paper-14K training set and its features (R0n) | §4.7 baselines |
+| `data/processed/artemis_balanced_30k/`, `data/processed/artemis_balanced_locked20k/`, `data/processed/{train,val,test}_artworks.csv`, `data/processed/artworks_20k.csv` (were at the top of `data/`) | superseded and v1 manifests, kept as "already used" lists for holdout eligibility | §3.3 |
+| `data/raw/images_unique_backup/` (was `data/images_unique_backup/`) | the 4 v1 images not in `clean_artemis/images/` (see note below) | provenance |
 | `/workspace/datasets/ArtEmis-20k-v2/ArtEmis-20k-GPU/` | user-reviewed v2 20K package (images and CSVs), extracted from `uploads/ArtEmis-20k.zip` | §3.2 |
-| `uploads/ArtEmis-20k.zip` | the original v2 upload (2026-10-26), byte-identical CSVs to the extracted package | §3.2 provenance |
-| `features/` (B/32), `features_l14/` (L/14@336), `features_l14_fresh_holdout/` | cached frozen CLIP features | §4.1, §6 |
+| `data/raw/ArtEmis-20k.zip` (was `uploads/ArtEmis-20k.zip`) | the original v2 upload (2026-10-26), byte-identical CSVs to the extracted package | §3.2 provenance |
+| `data/features/clip-vit-b32/{artemis_balanced,v1_20261022}/` (were `features/`, `results/features_clip_v1_20261022/`), `data/features/clip-vit-l14-336/{artemis_balanced,fresh_holdout}/` (were `features_l14/`, `features_l14_fresh_holdout/`) | cached frozen CLIP features | §4.1, §6 |
 | `app/`, `app_bundle.tar.gz` | Streamlit demo (R1 default, R3 option) and its packaged bundle (the latest bundle) | demo |
 | `artfae_demo/` | the demo bundle extracted locally (built by `app/package.sh`; not in git since 2026-12-09); its `.venv` runs the app and the demo tests | demo, tests |
 | `results/` (untracked parts) | October 2026 phase-0 experiments (v1 B1–B5 baselines, smoke tests); `leakage_audit_20261102` is cited by the paper; `resnet50_frozen_cpu_*` and `clip_b32_full` are read by `experiments/runs/revision_A/code/t5_params.py` | history; §3 leakage |

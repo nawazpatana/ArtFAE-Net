@@ -11,7 +11,7 @@ from artfae.evaluation.metrics import evaluate
 
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--data-dir',type=Path,default=Path('data'));p.add_argument('--checkpoint',type=Path,default=Path('results/clip_b32_full/best_head.pt'));p.add_argument('--output',type=Path,required=True);p.add_argument('--batch-size',type=int,default=16);p.add_argument('--threads',type=int,default=4);args=p.parse_args()
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--data-dir',type=Path,default=Path('data/processed'));p.add_argument('--checkpoint',type=Path,default=Path('results/clip_b32_full/best_head.pt'));p.add_argument('--output',type=Path,required=True);p.add_argument('--batch-size',type=int,default=16);p.add_argument('--threads',type=int,default=4);args=p.parse_args()
     if args.batch_size<1 or args.threads<1:p.error('batch-size and threads must be positive')
     torch.set_num_threads(args.threads);args.output.mkdir(parents=True,exist_ok=False)
     state=torch.load(args.checkpoint,map_location='cpu',weights_only=True)

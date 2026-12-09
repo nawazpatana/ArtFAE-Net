@@ -251,7 +251,7 @@ def test_explanatory_text_meets_wcag_aa():
 # ---------------------------------------------------------------- model vs. real ArtEmis viewers
 def test_examples_carry_their_annotator_count():
     import pandas as pd
-    manifest = ROOT / "data/artemis_balanced/val.csv"
+    manifest = ROOT / "data/processed/artemis_balanced/val.csv"
     for e in EXAMPLES:
         n = e["n_votes"]
         assert isinstance(n, int) and n >= 1

@@ -23,7 +23,7 @@ from artfae.utils.reproducibility import capture
 def main() -> None:
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--checkpoint',type=Path,required=True);parser.add_argument('--output',type=Path,required=True)
-    parser.add_argument('--data-dir',type=Path,default=Path('data'));parser.add_argument('--sample-size',type=int,default=100)
+    parser.add_argument('--data-dir',type=Path,default=Path('data/processed'));parser.add_argument('--sample-size',type=int,default=100)
     parser.add_argument('--seed',type=int,default=42);parser.add_argument('--random-repeats',type=int,default=10)
     parser.add_argument('--budgets',type=float,nargs='+',default=[.1,.2,.3,.5]);parser.add_argument('--batch-size',type=int,default=16)
     parser.add_argument('--bootstrap',type=int,default=1000);parser.add_argument('--resume',action='store_true');parser.add_argument('--allow-smoke',action='store_true')

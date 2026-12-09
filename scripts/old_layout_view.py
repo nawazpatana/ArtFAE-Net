@@ -7,6 +7,8 @@ registered, so it still expects runs/, remaining_experiments/, artfae_balance/ a
 repository root. This script makes a folder with that layout:
 
   * symlinks to the data and results (runs/<run>/, features, data/, results/, ...), so nothing large is copied;
+  * the datasets and features moved into data/ (data/raw, data/processed, data/features) also under their old
+    names (features_l14/, archive/images/, clean_artemis/, data/artemis_balanced/, ...), from DATA_MOVES;
   * real copies of the code folders (scripts/, runs/*/code/, remaining_experiments/*.py|*.sh), because the scripts
     find the repository root with Path(__file__).resolve().parents[N], and resolve() follows symlinks.
 
@@ -24,6 +26,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+from artfae_balance.paths import DATA_MOVES  # noqa: E402
 CODE_SUFFIXES = {".py", ".sh"}
 
 
@@ -72,6 +76,25 @@ def build(view: Path):
         link(view / "runs" / name, ROOT / "results" / name)
     for draft in sorted((ROOT / "docs/archive").glob("final_selection_v3_DRAFT*.txt")):
         link(view / "runs" / draft.name, draft)
+    # datasets and features under their names before the data layout change (features_l14/, archive/images/,
+    # clean_artemis/, data/artemis_balanced/, ...), next to the new data/raw, data/processed, data/features
+    for old, new in DATA_MOVES:
+        if (ROOT / new).exists():
+            real_dir(view, Path(old).parent)
+            link(view / old, ROOT / new)
+
+
+def real_dir(view: Path, rel: Path):
+    """Make view/rel a real folder; a symlinked folder on the way becomes a folder of symlinks to its children."""
+    cur = view
+    for part in rel.parts:
+        cur = cur / part
+        if cur.is_symlink():
+            target = cur.resolve()
+            cur.unlink()
+            mixed_dir(target, cur, lambda c: False)
+        elif not cur.exists():
+            cur.mkdir()
 
 
 def main():

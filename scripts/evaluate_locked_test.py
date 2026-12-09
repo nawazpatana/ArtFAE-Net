@@ -23,7 +23,7 @@ from artfae.utils.reproducibility import capture
 def main() -> None:
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--protocol',type=Path,required=True);parser.add_argument('--checkpoint',type=Path,required=True)
-    parser.add_argument('--data-dir',type=Path,default=Path('data'));parser.add_argument('--output',type=Path,required=True)
+    parser.add_argument('--data-dir',type=Path,default=Path('data/processed'));parser.add_argument('--output',type=Path,required=True)
     parser.add_argument('--batch-size',type=int,default=16);parser.add_argument('--device',choices=['cpu','cuda'],default='cpu')
     parser.add_argument('--booking-start');parser.add_argument('--booking-end');args=parser.parse_args()
     if args.batch_size<1:parser.error('batch-size must be positive')

@@ -14,7 +14,7 @@ from artfae.features.aesthetic import VERSION
 
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--data-dir',type=Path,default=Path('data'));p.add_argument('--output',type=Path,required=True);p.add_argument('--resnet',action='store_true');args=p.parse_args()
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--data-dir',type=Path,default=Path('data/processed'));p.add_argument('--output',type=Path,required=True);p.add_argument('--resnet',action='store_true');args=p.parse_args()
     torch.set_num_threads(2);torch.manual_seed(42);args.output.mkdir(parents=True,exist_ok=False);cache=args.output/'features';cache.mkdir();encoder,processor=backbone();metadata={'classes':list(EMOTIONS),'backbone':MODEL_ID,'feature_version':VERSION,'scope':'smoke','splits':{}}
     for split,size in [('train',32),('val',16)]:
         rows=read_manifest(args.data_dir/f'{split}_artworks.csv',args.data_dir)[:size]

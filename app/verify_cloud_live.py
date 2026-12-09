@@ -23,6 +23,8 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import core  # noqa: E402
 import inference as inf  # noqa: E402
+sys.path.insert(0, str(core.ROOT / "src"))
+from artfae_balance.paths import moved  # noqa: E402  (data layout of 2026-12-09)
 
 TOL = 1e-5
 SETTINGS = (("r1", False), ("r1", True), ("r3", False))
@@ -33,7 +35,7 @@ def main():
     ap.add_argument("--n", type=int, default=20)
     a = ap.parse_args()
     import torch
-    v = pd.read_csv(core.ROOT / "data/artemis_balanced/val.csv")
+    v = pd.read_csv(core.ROOT / moved("data/artemis_balanced/val.csv"))
     gallery_rows = {e["val_row"] for e in core.load_examples()}
     rows = [int(i) for i in np.linspace(0, len(v) - 1, a.n + len(gallery_rows)).round() if int(i) not in gallery_rows][:a.n]
     engines = {"live": inf.load_engine(device="cpu", vision_only=True), "full_cpu": inf.load_engine(device="cpu")}
@@ -42,7 +44,7 @@ def main():
     worst = {k: {"probs": 0.0, "maps": 0.0, "presence": 0.0, "raw_logits": 0.0} for k in engines if k != "live"}
     maps_identical_cpu = True
     for r in rows:
-        img = inf.load_image(core.ROOT / v.image_path[r])
+        img = inf.load_image(core.ROOT / moved(v.image_path[r]))
         for mode, prior in SETTINGS:
             out = {k: inf.predict(e, img, mode=mode, prior_correction=prior) for k, e in engines.items()}
             live = out["live"]

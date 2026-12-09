@@ -22,8 +22,10 @@ sys.path.insert(0, str(APP))
 import i18n  # noqa: E402
 import inference as inf  # noqa: E402
 from artfae.features.aesthetic import NAMES, describe  # noqa: E402
+sys.path.insert(0, str(ROOT / "src"))
+from artfae_balance.paths import moved  # noqa: E402  (manifests keep their pre-2026-12-09 image paths)
 
-VAL = ROOT / "data/artemis_balanced/val.csv"
+VAL = ROOT / "data/processed/artemis_balanced/val.csv"
 RUNS = ROOT / "experiments/runs"
 RUN_DIRS = {"r1": "revision_B/step1/R1_s{s}", "r3": "revision_B/step1/R3_s{s}"}  # app mode -> frozen runs
 HAVE_DATA = VAL.exists() and all((RUNS / d.format(s=42) / "val_logits.npy").exists() for d in RUN_DIRS.values())
@@ -108,7 +110,7 @@ def test_consistency_with_saved_val_logits(engine, mode, prior):
     saved = {s: np.load(RUNS / RUN_DIRS[mode].format(s=s) / "val_logits.npy") for s in inf.SEEDS}
     diffs, pdiff, same_top = np.zeros((20, 5)), 0.0, True
     for i in range(20):
-        r = inf.predict_path(engine, v.image_path[i], mode=mode, prior_correction=prior)
+        r = inf.predict_path(engine, ROOT / moved(v.image_path[i]), mode=mode, prior_correction=prior)
         ref = []
         for k, s in enumerate(inf.SEEDS):
             diffs[i, k] = np.abs(r["raw_logits"][k] - saved[s][i]).max()
@@ -142,7 +144,7 @@ def test_bundle_matches_frozen_runs():
                 assert sha(APP / f"assets/models/{mode}/s{s}/{f}") == sel["checkpoint_sha256"][registry_key(f"experiments/runs/{run}/{f}")]
             cfg = json.loads((RUNS / run / "config.json").read_text())
             assert json.loads((APP / f"assets/models/{mode}/s{s}/dims.json").read_text()) == cfg["dims"]
-    tr = pd.read_csv(ROOT / "data/artemis_balanced/train.csv")
+    tr = pd.read_csv(ROOT / "data/processed/artemis_balanced/train.csv")
     rate = torch.as_tensor(tr[[f"present_{e}" for e in inf.EMOTIONS]].to_numpy(np.float32).mean(0))
     pres = inf.load_json("presence.json")
     assert pres["emotions"] == inf.EMOTIONS
@@ -150,9 +152,9 @@ def test_bundle_matches_frozen_runs():
     pri = inf.load_json("priors.json")
     cols = [f"p_{e}" for e in inf.EMOTIONS]
     vp = pd.read_csv(VAL)[cols].to_numpy().mean(0)
-    tp = pd.read_csv(ROOT / "data/artemis_balanced/train.csv")[cols].to_numpy().mean(0)
+    tp = pd.read_csv(ROOT / "data/processed/artemis_balanced/train.csv")[cols].to_numpy().mean(0)
     assert np.allclose(pri["delta"], np.log(vp + 1e-8) - np.log(tp + 1e-8), atol=1e-12)
-    test_paths = set(pd.read_csv(ROOT / "data/artemis_balanced/test.csv").image_path.map(lambda p: Path(p).name))
+    test_paths = set(pd.read_csv(ROOT / "data/processed/artemis_balanced/test.csv").image_path.map(lambda p: Path(p).name))
     assert not {e["file"] for e in inf.load_examples()} & test_paths
 
 

@@ -23,12 +23,13 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from artfae_balance import EMOTIONS  # noqa: E402
+from artfae_balance.paths import moved  # noqa: E402  (data layout of 2026-12-09)
 
 ASSETS = ROOT / "app/assets"
 # app mode -> (final_selection_v3 model key, run directory pattern); both selected by min val softCE
 MODEL_RUNS = {"r1": ("R1", "experiments/runs/revision_B/step1/R1_s{s}"), "r3": ("R3", "experiments/runs/revision_B/step1/R3_s{s}")}
 SEEDS = [42, 43, 44, 45, 46]
-VAL, TRAIN, TEST = (ROOT / f"data/artemis_balanced/{s}.csv" for s in ("val", "train", "test"))
+VAL, TRAIN, TEST = (ROOT / moved(f"data/artemis_balanced/{s}.csv") for s in ("val", "train", "test"))
 # gallery rule (annotator agreement only, model never consulted): the highest-agreement unique-top val
 # artwork of every emotion, plus the runner-up for the three negative minority emotions
 EXTRA = ["anger", "disgust", "fear"]
@@ -82,7 +83,7 @@ def main():
     presence_offsets()
 
     from artfae.features.aesthetic import NAMES
-    attrs = np.load(ROOT / "features_l14/train/attributes.npy")
+    attrs = np.load(ROOT / moved("features_l14/train/attributes.npy"))
     levels = np.linspace(0, 1, 1001)
     (ASSETS / "attr_percentiles.json").write_text(json.dumps({
         "names": list(NAMES), "levels": levels.tolist(), "n_train": int(len(attrs)),
@@ -99,7 +100,7 @@ def main():
         for _, r in g.head(2 if e in EXTRA else 1).iterrows():
             assert r.image_path not in test_paths
             name = Path(r.image_path).name
-            shutil.copy2(r.image_path, ex_dir / name)
+            shutil.copy2(ROOT / moved(r.image_path), ex_dir / name)
             title = r.painting.split("_", 1)[-1].replace("-", " ").strip()
             examples.append({"file": name, "artwork_id": r.artwork_id, "painting": title[:1].upper() + title[1:], "artist": name.split("_")[0].replace("-", " ").title(),
                              "style": r.art_style.replace("_", " "), "val_row": int(r.name),
