@@ -27,6 +27,8 @@ sys.path.insert(0, str(APP))
 # files under app/assets that Cloud never needs: relative path -> why
 LOCAL_ONLY = {
     "app/assets/wikiart_index.npz": "artwork index (~72 MB): loaded in full mode only, built locally, gitignored",
+    "app/assets/wikiart_index_cloud.npz": "the Cloud index built locally (scripts/build_cloud_index.py); Cloud "
+                                          "downloads it from the Hugging Face dataset pinned in iconography.CLOUD_INDEX",
 }
 # read by Streamlit when present, but must never be in git: Cloud takes secrets from the app's settings page
 NEVER_TRACKED = {"app/.streamlit/secrets.toml"}
@@ -191,17 +193,22 @@ sys.path.insert(0, str(root / "app"))
 import inference as inf
 engine = inf.load_engine(device="cpu", vision_only=True)  # what cloud_live loads: R1 and R3, 5 seeds each
 example = json.loads((root / "app/assets/examples/examples.json").read_text())[0]["file"]
+import iconography as icon
+idx = icon.index_for("cloud_live", icon.index_mode(), clip=f"{inf.CLIP_MODEL}@{inf.CLIP_REVISION}")
 for mode in ("r1", "r3"):
-    inf.predict_path(engine, root / "app/assets/examples" / example, mode=mode, prior_correction=False)
+    r = inf.predict_path(engine, root / "app/assets/examples" / example, mode=mode, prior_correction=False)
+    m = icon.match(idx, r["embedding"], icon.DEFAULT_THRESHOLD, icon.DEFAULT_MARGIN)
 # VmHWM: this process's peak RSS since exec (getrusage's ru_maxrss would include the parent's peak at fork)
 hwm = next(int(l.split()[1]) for l in open("/proc/self/status") if l.startswith("VmHWM:")) / 1024
-print(json.dumps({"opened": sorted(opened), "peak_rss_mib": hwm}))
+print(json.dumps({"opened": sorted(opened), "peak_rss_mib": hwm, "index": len(idx) if idx else 0,
+                  "recognised": m["recognised"]}))
 """
 
 
 def test_live_mode_opens_only_tracked_files_and_fits_in_cloud_memory(tmp_path):
-    """Model load + one prediction per mode, as on Cloud (CPU, vision tower only), in a fresh process: every
-    repository file it opens (heads, normalisers, priors, text embeddings, code) is in git, peak memory < limit."""
+    """Model load, the Cloud index and one prediction + identification per mode, as on Cloud (CPU, vision tower
+    only), in a fresh process: every repository file it opens (heads, normalisers, priors, text embeddings, code) is
+    in git, peak memory < limit."""
     pytest.importorskip("torch")
     pytest.importorskip("transformers")
     hub = pytest.importorskip("huggingface_hub")
@@ -210,9 +217,14 @@ def test_live_mode_opens_only_tracked_files_and_fits_in_cloud_memory(tmp_path):
         pytest.skip("the pinned CLIP checkpoint is not in the local Hugging Face cache")
     probe = tmp_path / "probe.py"
     probe.write_text(LIVE_PROBE)
+    from test_cloud_index import published_copy
+    copy = published_copy(tmp_path)  # outside the repository, as the Hugging Face cache is on Cloud
+    if copy is None:
+        pytest.skip("no copy of the Cloud index (Hugging Face cache or scripts/build_cloud_index.py)")
     env = {k: v for k, v in __import__("os").environ.items() if k != "APP_MODE"}
     r = subprocess.run([sys.executable, str(probe), str(ROOT)], capture_output=True, text=True, timeout=900,
-                       env={**env, "CUDA_VISIBLE_DEVICES": "", "HF_HUB_OFFLINE": "1", "APP_MODE": "cloud_live"})
+                       env={**env, "CUDA_VISIBLE_DEVICES": "", "HF_HUB_OFFLINE": "1", "APP_MODE": "cloud_live",
+                            "ICON_INDEX": "hub", "ICON_INDEX_PATH": str(copy)})
     assert r.returncode == 0, r.stderr[-3000:]
     out = json.loads(r.stdout.strip().splitlines()[-1])
     files = set(subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True)
@@ -221,5 +233,6 @@ def test_live_mode_opens_only_tracked_files_and_fits_in_cloud_memory(tmp_path):
     assert {f"app/assets/models/{m}/s{s}/best.pt" for m in ("r1", "r3") for s in range(42, 47)} <= opened
     assert "app/assets/text_embeddings.npz" in opened
     assert sorted(p for p in opened if p not in files) == [], "opened in live mode but not in git"
-    print(f"live mode peak RSS: {out['peak_rss_mib']:.0f} MiB (limit {CLOUD_MEMORY_LIMIT_MIB:.0f})")
+    assert out["index"] == 49_011 and out["recognised"]  # the Cloud index is loaded and identifies the example
+    print(f"live mode peak RSS with the Cloud index: {out['peak_rss_mib']:.0f} MiB (limit {CLOUD_MEMORY_LIMIT_MIB:.0f})")
     assert out["peak_rss_mib"] < CLOUD_MEMORY_LIMIT_MIB, out["peak_rss_mib"]

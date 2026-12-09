@@ -212,14 +212,29 @@ instead of 52 of 72), and no exact copy of 3,000 random index entries fails it. 
 ID and need no index. Uploads that are not recognised get a tip to try a straight-on, uncropped image of the whole
 artwork (altered copies score lower; see the table below).
 
-**Limitation on Streamlit Cloud.** The index is loaded in `full` mode only (the local demo). In `gallery` and
-`cloud_live`, the two Streamlit Cloud modes, the source lookup works for the 12 gallery examples only, and every
-other upload shows "Artwork not recognised" with a note that identification is not installed (possible subjects
-and guided questions still work there: they need no index). Two reasons: the index is
-gitignored, so it is never deployed; and `cloud_live` has no room for it under its 2 GB memory budget (the peak-RSS
-test in `tests/test_cloud_live.py` measures 1960-1995 MB without it, and the index adds about 50 MB even as
-float16 with compact metadata). Identifying uploads on Cloud would need a smaller index (for example int8 or fewer
-dimensions, re-calibrated) or a larger instance.
+**On Streamlit Cloud.** In `cloud_live` the app downloads a compact copy of the index at startup from the public
+Hugging Face dataset [`nawazishpatana/artfae-wikiart-index`](https://huggingface.co/datasets/nawazishpatana/artfae-wikiart-index):
+`wikiart_index_cloud.npz`, 71,176,230 bytes, the same 49,011 float16 embeddings plus title, artist, year, style and
+WikiArt URL (no images). It is pinned in `app/iconography.py` (`CLOUD_INDEX`) by dataset revision **and** SHA-256
+(`73f549ea…ef7f`); a file that does not match is refused, and the app then behaves as without an index. The download
+and load run in a background thread, so the page is not blocked; an upload waits for it (at most 180 s). An identified
+upload then gets the same summary card and Level 2 sources as a gallery example; an unidentified one lists the 3 most
+similar WikiArt works with their similarity and links. Peak RSS of `cloud_live` with the index, three uploads in a
+row: 1790-1815 MB with the CPU torch wheel Cloud installs (1710-1765 MB without the index; Cloud's limit is about
+2.7 GB; `tests/test_cloud_live.py` checks < 2000 MB). `gallery` mode (no torch) loads no index.
+
+Which index the app uses is set by `ICON_INDEX` (environment variable or Streamlit secret): `auto` (default: the
+local file in `full` mode, falling back to Hugging Face; Hugging Face in `cloud_live`), `local`, `hub` (with
+`ICON_INDEX_PATH` pointing at a local copy of the Cloud file, still SHA-checked) or `off`. The tests run with `off`
+unless a test sets it. To rebuild the Cloud file from the local index (byte-identical: fixed zip order and
+timestamps) and check it against the pin:
+
+```bash
+/workspace/.venv/bin/python scripts/build_cloud_index.py          # writes app/assets/wikiart_index_cloud.npz (gitignored)
+/workspace/.venv/bin/python scripts/build_cloud_index.py --check  # rebuild == pinned SHA-256?
+```
+
+A new file needs a new upload to the dataset and a new revision and SHA-256 in `CLOUD_INDEX`.
 
 The index is **not in git** (`app/assets/wikiart_index.npz`, about 72 MB; listed in `.gitignore`, left out of the
 bundle). Build it once, from the repository root:

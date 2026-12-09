@@ -305,7 +305,9 @@ div[data-testid="stTabs"] {{ margin-top: .8rem; }}
 .af-summary h5 {{ font-family: {SERIF}; font-size: 1.3rem; font-weight: 600; margin: .15rem 0 .1rem 0; padding: 0; }}
 .af-summary .who {{ margin: 0 0 .45rem 0; }}
 .af-summary .line {{ margin: .45rem 0 0 0; line-height: 1.5; }}
-.af-tag {{ display: inline-block; margin: .15rem .3rem .15rem 0; padding: .18rem .7rem; border-radius: 99px;
+.af-similar {{ margin: .3rem 0 0 1.2rem; padding: 0; }}
+.af-similar li {{ margin: .2rem 0; overflow-wrap: anywhere; }}
+.af-sumtag {{ display: inline-block; margin: .15rem .3rem .15rem 0; padding: .18rem .7rem; border-radius: 99px;
     font-size: .92rem; background: var(--af-track); border: 1px solid var(--af-border); }}
 .af-caption {{ color: var(--af-muted); font-size: .88rem; line-height: 1.45; margin: .25rem 0; }}
 .af-details {{ border: 1px solid var(--af-border); border-radius: 10px; padding: .35rem .8rem; margin: .5rem 0 .4rem 0; }}
@@ -715,12 +717,13 @@ def definition_list(rows, cls="af-meta") -> str:
     return f'<dl class="{cls}">' + "".join(f"<dt>{esc(a)}</dt><dd>{esc(b)}</dd>" for a, b in rows) + "</dl>"
 
 
-def summary_card(eyebrow: str, title: str, who: str = "", tags=(), line: str = "") -> str:
-    """Level 2's plain-language card: title, artist and year, style and genre as tags, one line on what it is."""
-    tag_html = "".join(f'<span class="af-tag">{esc(t)}</span>' for t in tags if t)
+def summary_card(eyebrow: str, title: str, who: str = "", tags=(), line: str = "", extra: str = "") -> str:
+    """Level 2's plain-language card: title, artist and year, style and genre as tags, one line on what it is.
+    extra: HTML appended inside the card (the most similar works of an unidentified upload)."""
+    tag_html = "".join(f'<span class="af-sumtag">{esc(t)}</span>' for t in tags if t)
     return (f'<div class="af-summary"><p class="eb">{esc(eyebrow)}</p><h5>{esc(title)}</h5>'
             + (f'<p class="who">{esc(who)}</p>' if who else "") + tag_html
-            + (f'<p class="line">{esc(line)}</p>' if line else "") + "</div>")
+            + (f'<p class="line">{esc(line)}</p>' if line else "") + extra + "</div>")
 
 
 def details(summary: str, inner: str, open_: bool = False) -> str:

@@ -148,15 +148,52 @@ ICON_PROVIDER = icon.provider(st.secrets)  # template unless ICON_LLM; then gemi
 ICON_SOURCES = icon.sources_enabled(st.secrets)  # ICON_SOURCES: Level 2 source lookup, on by default (no tickbox)
 
 
-@st.cache_resource(show_spinner=False)
-def icon_index(app_mode: str):  # app_mode: the cache key (Streamlit hashes passed arguments only)
-    """The artwork index (scripts/build_wikiart_index.py), or None: then every upload is "not recognised".
-    Loaded in full mode only (the local demo). Gallery and cloud_live (Streamlit Cloud) never load it: the file is
-    gitignored, so it is not deployed, and cloud_live has no memory to spare under its 2 GB budget
-    (tests/test_cloud_live.py, peak RSS); there the 12 examples are known by their artwork ID."""
-    if app_mode != "full":
+ICON_INDEX = icon.index_mode(st.secrets)  # ICON_INDEX: auto (default), local, hub or off
+INDEX_WAIT = 180  # seconds an upload waits for the index still being downloaded; then "not recognised" this time
+
+
+def _load_index(app_mode: str, mode: str):
+    t = __import__("time").monotonic()
+    try:
+        idx = icon.index_for(app_mode, mode, clip=f"{inf.CLIP_MODEL}@{inf.CLIP_REVISION}")
+    except Exception:  # noqa: BLE001  (never take the page down: no index means "not recognised")
+        LOG.exception("artwork index: loading failed (app_mode=%s ICON_INDEX=%s)", app_mode, mode)
         return None
-    return icon.load_index(clip=f"{inf.CLIP_MODEL}@{inf.CLIP_REVISION}")
+    LOG.info("artwork index: %s (app_mode=%s ICON_INDEX=%s, %.1f s)",
+             f"{len(idx):,} artworks, fields {','.join(idx.fields)}" if idx is not None else "none",
+             app_mode, mode, __import__("time").monotonic() - t)
+    return idx
+
+
+@st.cache_resource(show_spinner=False)
+def icon_index_job(app_mode: str, mode: str):  # the arguments are the cache key
+    """Started once per server process, at the first page view (Cloud startup): the artwork index is downloaded and
+    loaded in a background thread, so the page does not wait for it. None in gallery mode or with ICON_INDEX=off."""
+    if app_mode == "gallery" or mode == "off":
+        return None
+    from concurrent.futures import ThreadPoolExecutor
+    pool = ThreadPoolExecutor(1, thread_name_prefix="artwork-index")
+    job = pool.submit(_load_index, app_mode, mode)
+    pool.shutdown(wait=False)
+    return job
+
+
+def icon_index(app_mode: str):
+    """The artwork index, or None: then every upload is "not recognised". Full mode: app/assets/wikiart_index.npz
+    (built locally) when present; cloud_live (Streamlit Cloud), or full mode without it: the compact Cloud index
+    from the Hugging Face dataset pinned in icon.CLOUD_INDEX (~71 MB file, ~82 MB in memory: float16 embeddings and
+    the metadata as one byte string). Gallery examples are known by their artwork ID and need no index."""
+    job = icon_index_job(app_mode, ICON_INDEX)
+    if job is None:
+        return None
+    try:
+        return job.result(timeout=INDEX_WAIT)
+    except Exception:  # noqa: BLE001  (still downloading after INDEX_WAIT)
+        LOG.warning("artwork index: not ready after %d s; this upload is not identified", INDEX_WAIT)
+        return None
+
+
+icon_index_job(APP_MODE, ICON_INDEX)  # start the download / load now (once per process), not at the first upload
 
 
 @st.cache_resource(show_spinner=False)
@@ -288,8 +325,43 @@ def plain_segments(segments) -> list:
     return out
 
 
-def summary_parts(example, ident):
-    """(title, artist · date, [style, genre], one line on what it is) for the Level 2 card; None when unidentified."""
+def recorded_genre(works) -> str:
+    """The genre Wikidata records for the identified work (its "genre" statement, first value), else "". The index
+    has no genre (WikiArt's folders give the style only); gallery examples have theirs in metadata.json."""
+    if not works or works[0][2]:  # nothing looked up, or similar works only
+        return ""
+    for src in works[0][1].items:
+        if src.kind == "wikidata":
+            for line in src.text.splitlines():
+                if line.startswith("genre: "):
+                    return line[len("genre: "):].split("; ")[0].strip()
+    return ""
+
+
+def wikiart_page(example, ident) -> str:
+    """The work's WikiArt page: the example's metadata source, else the identified work's URL from the index."""
+    if example:
+        return METADATA[example["file"]].get("source", "")
+    a = ident.get("artwork") if ident.get("recognised") else None
+    return (a.get("url") or icon.wikiart_url(a["artwork_id"])[0]) if a else ""
+
+
+def similar_works_html(ident) -> str:
+    """An unidentified upload: the index's most similar WikiArt works, each with its similarity and WikiArt link."""
+    near = ident.get("neighbours") or []
+    if not near:
+        return ""
+    items = "".join(
+        f'<li><a href="{ui.esc(n.get("url") or icon.wikiart_url(n["artwork_id"])[0])}" target="_blank" rel="noopener">'
+        f'{ui.esc(ui.caption_text(n.get("artist") or "", n.get("title") or tr("untitled"), n.get("year") or ""))}</a>'
+        f' · {ui.esc(tr("icon_sum_similar_score", score=f"{n["score"]:.3f}"))}</li>' for n in near)
+    return (f'<p class="line">{ui.esc(tr("icon_sum_similar", k=len(near)))}</p>'
+            f'<ol class="af-similar">{items}</ol>')
+
+
+def summary_parts(example, ident, wd_genre: str = ""):
+    """(title, artist · date, [style, genre], one line on what it is) for the Level 2 card; None when unidentified.
+    wd_genre: the genre Wikidata records for an identified upload (recorded_genre)."""
     if example:
         m = METADATA[example["file"]]
         title, artist, year, style, genre = (m["title"], m["artist"], m.get("date", ""), m.get("style", ""),
@@ -297,7 +369,7 @@ def summary_parts(example, ident):
     elif ident.get("recognised") and ident.get("artwork"):
         a = ident["artwork"]
         title, artist, year, style, genre = (a.get("title") or tr("untitled"), a.get("artist") or "",
-                                             str(a.get("year") or ""), a.get("style") or "", "")
+                                             str(a.get("year") or ""), a.get("style") or "", wd_genre)
     else:
         return None
     who = " · ".join(x for x in (artist, i18n.date(L, year) if year else "") if x)
@@ -337,10 +409,9 @@ def interpretation_record(r, V, example, ident, data, summary, facts, docs, answ
                + (f"（{attrs}）" if L == "zh" else f" ({attrs})")),
               (tr("icon_l1_expr"), join_list(f"{emo(EMOS[i])} {r['probs'][i] * 100:.1f}%" for i in order))]
     sources = [(d.title, d.url) for d in docs]
-    if example and METADATA[example["file"]].get("source"):
-        url = METADATA[example["file"]]["source"]
-        if url not in {u for _, u in sources}:
-            sources.append((tr("icon_source"), url))
+    url = wikiart_page(example, ident)
+    if url and url not in {u for _, u in sources}:
+        sources.append((tr("icon_source"), url))
     return interp.Record(lang=L, made=datetime.date.today().isoformat(), artwork=art, summary=line,
                          level1=level1, facts=facts, sources=sources, answers=answers, text=text, footer=tr("footer"))
 
@@ -1110,14 +1181,8 @@ def iconology(r, V, example, key, data=None, img=None):
         st.markdown(ui.level(tr("icon_l1_h"), tr("icon_l1_x"), inner), unsafe_allow_html=True)
         ident = identify(data, r, example) if data is not None else icon.known(example) if example else \
             {"recognised": False, "score": None, "artwork": None}
-        summary = summary_parts(example, ident)
-        if summary:  # the plain-language card first: title, artist and year, style and genre, what it is
-            title, who, tags, line = summary
-            l2 = ui.summary_card(tr("icon_sum_eyebrow"), title, who, tags, line)
-        else:
-            l2 = ui.summary_card(tr("icon_sum_eyebrow"), tr("icon_not_recognised"))
-        if not example:
-            l2 += identification_html(ident, example)
+        l2 = identification_html(ident, example) if not example else ""  # the summary card goes first (below)
+        works = []
         # possible subjects: uploads only, CLIP zero-shot on this server (no network)
         subs = icon.possible_subjects(icon_subjects(), r.get("embedding")) if example is None else []
         if not ident["recognised"]:  # an identified work: in an expander under its sources (below)
@@ -1164,12 +1229,21 @@ def iconology(r, V, example, key, data=None, img=None):
                     notations = icon.block_notations([w for _, w, _ in works])
             else:
                 l2 += ui.caption(tr("icon_l2_no_works"))
-        if example:
-            m = METADATA[example["file"]]
-            if m.get("source"):
-                l2 += (f'<p class="af-caption"><a href="{ui.esc(m["source"])}" target="_blank" rel="noopener">'
-                       f'{ui.esc(tr("icon_source"))}</a></p>')
+        page = wikiart_page(example, ident)
+        if page:  # the WikiArt page: the example's metadata source, or the identified work's (from the index)
+            l2 += (f'<p class="af-caption"><a href="{ui.esc(page)}" target="_blank" rel="noopener">'
+                   f'{ui.esc(tr("icon_source"))}</a></p>')
+        if example or ident["recognised"]:
             l2 += ui.caption(tr("icon_l2_note"))
+        # the plain-language card first: title, artist and year, style and genre, what it is (an identified upload
+        # gets the same card as an example); not identified: the most similar WikiArt works instead
+        summary = summary_parts(example, ident, recorded_genre(works))
+        if summary:
+            title, who, tags, line = summary
+            card = ui.summary_card(tr("icon_sum_eyebrow"), title, who, tags, line)
+        else:
+            card = ui.summary_card(tr("icon_sum_eyebrow"), tr("icon_not_recognised"), extra=similar_works_html(ident))
+        l2 = card + l2
         if lookup:
             l2 += ui.caption(tr("icon_ai_x_template"))
         st.markdown(ui.level(tr("icon_l2_h"), tr("icon_l2_x"), l2), unsafe_allow_html=True)

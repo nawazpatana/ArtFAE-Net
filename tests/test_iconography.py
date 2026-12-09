@@ -1418,6 +1418,7 @@ def test_full_mode_upload_of_a_resaved_example_is_identified(monkeypatch):
     import streamlit as st
     monkeypatch.setenv("APP_MODE", "full"); monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     monkeypatch.delenv("ICON_MATCH_THRESHOLD", raising=False)
+    monkeypatch.setenv("ICON_INDEX", "local")  # app/assets/wikiart_index.npz (tests/conftest.py turns it off)
     sent = []
     real = requests.Session.request
 

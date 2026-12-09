@@ -3,8 +3,10 @@ sources and write Level 2 from them (templates; an LLM draft only behind the ICO
 
 No Streamlit, no torch: the app calls these functions and owns caching, session state and the opt-in.
 
-1. Identify   load_index() reads app/assets/wikiart_index.npz (scripts/build_wikiart_index.py; gitignored, built
-              locally). match() compares an image's L2-normalised CLIP ViT-L/14@336 embedding (inference.encode "g")
+1. Identify   index_for() gives the artwork index: app/assets/wikiart_index.npz (scripts/build_wikiart_index.py;
+              gitignored, built locally) in full mode, else the compact Cloud index (scripts/build_cloud_index.py)
+              downloaded from the public Hugging Face dataset in CLOUD_INDEX, pinned by commit and SHA-256.
+              match() compares an image's L2-normalised CLIP ViT-L/14@336 embedding (inference.encode "g")
               with the index by cosine similarity; below the threshold the artwork is "not recognised". A missing or
               mismatched index means every upload is not recognised. Gallery examples are known by their artwork ID
               and need no index (gallery mode on Streamlit Cloud has none).
@@ -44,6 +46,7 @@ import os
 import re
 import threading
 import time
+import zipfile
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -62,6 +65,11 @@ INDEX_FILE = core.ASSETS / "wikiart_index.npz"
 DEFAULT_THRESHOLD = 0.95
 DEFAULT_MARGIN = 0.02  # top-1 must also beat the nearest different artwork by this much (ICON_MATCH_MARGIN)
 DUPLICATE_SIM = 0.97   # index entries this similar to the top-1 are the same image filed twice: not "different"
+# The compact index for Streamlit Cloud (scripts/build_cloud_index.py): float16 CLIP embeddings + metadata, no images.
+# Downloaded at startup; any other bytes (another commit, a changed or truncated file) are refused.
+CLOUD_INDEX = {"repo": "nawazishpatana/artfae-wikiart-index", "file": "wikiart_index_cloud.npz",
+               "revision": "b286466180e0dc2e8bc043e129de8495e9033204",
+               "sha256": "73f549eadf31220e18a3e434a1c118c7baf4ed45142047a63095cb45ded8ef7f"}
 NEIGHBOURS = 3         # an unidentified image: Level 2 reports the sources of this many most similar WikiArt works
 SUBJECTS_JSON = core.ASSETS / "iconclass_subjects.json"
 SUBJECTS_NPZ = core.ASSETS / "iconclass_subjects.npz"
@@ -129,6 +137,7 @@ L2, L3 = "@@LEVEL2@@", "@@LEVEL3@@"  # section markers the model writes; never s
 
 # ---------------------------------------------------------------- 1. identify
 META_FIELDS = ("artwork_id", "artist", "title", "year", "style")
+CLOUD_FIELDS = META_FIELDS + ("url",)  # the Cloud index also carries each work's WikiArt URL
 
 
 @dataclass
@@ -136,30 +145,39 @@ class Index:
     """Kept small, as cloud_live runs in about 2 GB: float16 embeddings (about 75 MB for 49,011 artworks) and the
     metadata as one UTF-8 blob of JSON lines, decoded one row at a time (fixed-width string arrays would add ~80 MB)."""
     embeddings: np.ndarray  # (N, 768) float16, L2-normalised; scored in float32 chunks
-    meta: bytes             # one JSON array per artwork, in META_FIELDS order
+    meta: bytes             # one JSON array per artwork, in `fields` order
     offsets: np.ndarray     # (N + 1,) int64: row i is meta[offsets[i]:offsets[i + 1]]
     clip: str
+    fields: tuple = META_FIELDS  # stored in the file since the Cloud index (older files: META_FIELDS)
+    built: str = ""
 
     def __len__(self):
         return len(self.embeddings)
 
     def row(self, i: int, score: float | None = None) -> dict:
         vals = json.loads(self.meta[self.offsets[i]:self.offsets[i + 1]])
-        return {**dict(zip(META_FIELDS, vals)), "score": score}
+        return {**dict(zip(self.fields, vals)), "score": score}
 
     def artwork_ids(self) -> list:
         return [self.row(i)["artwork_id"] for i in range(len(self))]
 
 
-def save_index(path, embeddings, rows, clip: str, built: str = "") -> None:
-    """Write an index file. rows: one dict per embedding row with the META_FIELDS keys (str values)."""
-    lines = [json.dumps([str(r[k]) for k in META_FIELDS], ensure_ascii=False).encode("utf-8") for r in rows]
+def save_index(path, embeddings, rows, clip: str, built: str = "", fields: tuple = META_FIELDS) -> None:
+    """Write an index file (a path or a binary file object). rows: one dict per embedding row with the `fields` keys
+    (str values). Deterministic: fixed member order and zip timestamps, so the same input gives the same bytes."""
+    lines = [json.dumps([str(r[k]) for k in fields], ensure_ascii=False).encode("utf-8") for r in rows]
     if len(lines) != len(embeddings):
         raise ValueError(f"{len(embeddings)} embeddings but {len(lines)} metadata rows")
     offsets = np.concatenate([[0], np.cumsum([len(b) for b in lines])]).astype(np.int64)
-    np.savez_compressed(path, embeddings=np.asarray(embeddings, np.float16),
-                        meta=np.frombuffer(b"".join(lines), np.uint8), offsets=offsets,
-                        clip=np.array(clip), built=np.array(built))
+    arrays = {"embeddings": np.asarray(embeddings, np.float16), "meta": np.frombuffer(b"".join(lines), np.uint8),
+              "offsets": offsets, "clip": np.array(clip), "built": np.array(built), "fields": np.array(list(fields))}
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, arr in arrays.items():
+            info = zipfile.ZipInfo(f"{name}.npy", date_time=(1980, 1, 1, 0, 0, 0))
+            info.compress_type, info.external_attr = zipfile.ZIP_DEFLATED, 0o644 << 16
+            b = io.BytesIO()
+            np.lib.format.write_array(b, arr, allow_pickle=False)
+            z.writestr(info, b.getvalue())
 
 
 def load_index(path=INDEX_FILE, clip: str | None = None) -> Index | None:
@@ -167,7 +185,9 @@ def load_index(path=INDEX_FILE, clip: str | None = None) -> Index | None:
     try:
         with np.load(Path(path), allow_pickle=False) as z:
             idx = Index(np.asarray(z["embeddings"], np.float16), z["meta"].tobytes(),
-                        np.asarray(z["offsets"], np.int64), str(z["clip"]))
+                        np.asarray(z["offsets"], np.int64), str(z["clip"]),
+                        tuple(str(f) for f in z["fields"]) if "fields" in z.files else META_FIELDS,
+                        str(z["built"]) if "built" in z.files else "")
     except Exception:  # noqa: BLE001  (missing file, truncated download, old format: all mean "no index")
         return None
     if clip is not None and idx.clip != clip:
@@ -175,6 +195,63 @@ def load_index(path=INDEX_FILE, clip: str | None = None) -> Index | None:
     if idx.embeddings.ndim != 2 or len(idx.offsets) != len(idx.embeddings) + 1:
         return None
     return idx
+
+
+def file_sha256(path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def fetch_cloud_index(clip: str | None = None, spec: dict = CLOUD_INDEX, path=None) -> Index | None:
+    """The Cloud index: downloaded from the Hugging Face dataset at the pinned commit (or read from `path`, e.g. a
+    local copy for tests), then checked against the pinned SHA-256 before it is loaded. None (logged) on any failure:
+    then uploads are "not recognised", as without an index."""
+    try:
+        if path is None:
+            from huggingface_hub import hf_hub_download
+            token = os.environ.get("HF_TOKEN") or None  # not needed: the dataset is public
+            path = hf_hub_download(spec["repo"], spec["file"], repo_type="dataset", revision=spec["revision"],
+                                   token=token)
+        sha = file_sha256(path)
+    except Exception as e:  # noqa: BLE001  (offline, hub down, unknown revision)
+        LOG.warning("cloud index: download failed (%s: %s)", type(e).__name__, str(e)[:200])
+        return None
+    if sha != spec["sha256"]:
+        LOG.warning("cloud index: SHA-256 %s does not match the pinned %s; not used", sha, spec["sha256"])
+        return None
+    idx = load_index(path, clip)
+    if idx is None:
+        LOG.warning("cloud index: %s could not be read or is for another CLIP model", spec["file"])
+    return idx
+
+
+INDEX_MODES = ("auto", "local", "hub", "off")
+
+
+def index_mode(secrets=None) -> str:
+    """ICON_INDEX from the environment, else Streamlit secrets, else "auto": where the artwork index comes from.
+    auto: the local file in full mode when it exists, else the Cloud index from the hub; local: the local file only;
+    hub: the Cloud index only (ICON_INDEX_PATH: a local copy of it, still checked against the pinned SHA-256); off."""
+    raw = os.environ.get("ICON_INDEX")
+    if raw is None and secrets is not None:
+        try:
+            raw = secrets.get("ICON_INDEX")
+        except Exception:  # noqa: BLE001  (no secrets.toml)
+            raw = None
+    raw = str(raw or "auto").strip().lower()
+    return raw if raw in INDEX_MODES else "auto"
+
+
+def index_for(app_mode: str, mode: str, clip: str | None = None) -> Index | None:
+    """The artwork index for this app mode (gallery mode has no uploads, so none)."""
+    if app_mode == "gallery" or mode == "off":
+        return None
+    if mode == "local" or (mode == "auto" and app_mode == "full" and INDEX_FILE.exists()):
+        return load_index(clip=clip)
+    return fetch_cloud_index(clip, path=os.environ.get("ICON_INDEX_PATH") or None)
 
 
 def threshold(secrets=None) -> float:

@@ -191,15 +191,27 @@ def test_uploads_never_touch_disk_or_logs():
     assert "secret-holiday" not in out.stderr and "secret-holiday" not in out.stdout.replace(writes, "")
 
 
-def test_peak_memory_three_uploads_under_2gb():
-    """A fresh process: page, then 3 different uploads in a row (engine loaded on the first); peak RSS < 2.0 GB."""
+def test_peak_memory_three_uploads_under_2gb(tmp_path):
+    """A fresh process: page, then 3 different uploads in a row (engine loaded on the first) with the Cloud index
+    loaded; peak RSS < 2.0 GB with the CPU torch wheel Cloud installs (1790-1815 MB measured 2026-12-09; 1710-1765
+    without the index). A CUDA torch build (artfae_demo/.venv) maps about 250 MB more of CUDA libraries, so there
+    only Cloud's own limit is checked."""
     uploads = [(f"m{i}.jpg", upload_bytes("JPEG", i), "image/jpeg") for i in (5, 6, 7)]
     code = AUDIT.format(app=str(APP), entry=str(ROOT / "streamlit_cloud" / "streamlit_app.py"))
-    out = run_script(code, payload=(upload_bytes("JPEG", 8), uploads))
+    from test_cloud_index import published_copy
+    copy = published_copy(tmp_path)  # with the Cloud index loaded, as on Cloud
+    if copy is None:
+        pytest.skip("no copy of the Cloud index (Hugging Face cache or scripts/build_cloud_index.py)")
+    out = run_script(code, payload=(upload_bytes("JPEG", 8), uploads),
+                     env_extra={"ICON_INDEX": "hub", "ICON_INDEX_PATH": str(copy)})
     assert out.returncode == 0, out.stderr[-4000:]
+    assert "artwork index: 49,011 artworks" in out.stderr, out.stderr[-2000:]
     peak = float(next(l for l in out.stdout.splitlines() if l.startswith("PEAK_MB")).split()[1])
-    print(f"peak RSS {peak:.0f} MB")
-    assert peak < 2000, f"peak RSS {peak:.0f} MB"
+    import torch
+    from test_cloud_assets import CLOUD_MEMORY_LIMIT_MIB
+    limit = CLOUD_MEMORY_LIMIT_MIB if torch.version.cuda else 2000
+    print(f"peak RSS {peak:.0f} MB (torch {torch.__version__}, CUDA {torch.version.cuda}, limit {limit:.0f})")
+    assert peak < limit, f"peak RSS {peak:.0f} MB"
 
 
 def test_vision_only_engine_equals_full_pipeline_on_cpu():

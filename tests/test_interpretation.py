@@ -242,7 +242,7 @@ def test_level2_opens_with_a_plain_summary_card(monkeypatch, lang):
     html = html_of(at)
     assert card in html
     assert html.index(card) > html.index(escape(i18n.t(lang, "icon_l2_h")))
-    assert f'<span class="af-tag">{escape(i18n.style(lang, m["style"]))}</span>' in card
+    assert f'<span class="af-sumtag">{escape(i18n.style(lang, m["style"]))}</span>' in card
     # the honesty notes stay, shorter, as small captions
     for k in ("icon_l2_note",):
         assert ui.caption(i18n.t(lang, k)) in html

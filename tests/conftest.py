@@ -6,3 +6,6 @@ and fake the network."""
 import os
 
 os.environ["ICON_SOURCES"] = "off"
+# The artwork index likewise: cloud_live would download the Cloud index from Hugging Face at startup. Off here; the
+# tests that need an index set ICON_INDEX themselves (local file, or ICON_INDEX_PATH: a copy of the Cloud index).
+os.environ["ICON_INDEX"] = "off"
