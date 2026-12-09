@@ -17,8 +17,9 @@ from scipy.optimize import minimize_scalar
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from artfae_balance import EMOTIONS  # noqa: E402
 from artfae_balance.evaluate import softmax  # noqa: E402
+from artfae_balance.paths import moved  # noqa: E402  (data layout of 2026-12-09)
 
-VAL = pd.read_csv(Path(__file__).resolve().parents[1] / "data/artemis_balanced/val.csv")
+VAL = pd.read_csv(Path(__file__).resolve().parents[1] / moved("data/artemis_balanced/val.csv"))
 Y = VAL[[f"p_{e}" for e in EMOTIONS]].to_numpy(float)
 
 

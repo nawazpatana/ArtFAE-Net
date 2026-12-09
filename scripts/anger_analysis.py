@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from artfae_balance import EMOTIONS  # noqa: E402
 from artfae_balance.evaluate import softmax  # noqa: E402
+from artfae_balance.paths import moved  # noqa: E402  (data layout of 2026-12-09)
 
 T = ROOT / "experiments/runs/final_eval/test"
 OUT = ROOT / "experiments/runs/final_eval/analysis"
@@ -57,8 +58,8 @@ def votes_section(df, label):
 
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
-    tr = pd.read_csv(ROOT / "data/artemis_balanced/train.csv")
-    te = pd.read_csv(ROOT / "data/artemis_balanced/test.csv")
+    tr = pd.read_csv(ROOT / moved("data/artemis_balanced/train.csv"))
+    te = pd.read_csv(ROOT / moved("data/artemis_balanced/test.csv"))
     L = ["# Anger analysis (annotations + saved test logits only)", "", "## 1. Anger in the votes", ""]
     L += votes_section(tr, "New 43K train") + votes_section(te, "Test")
 

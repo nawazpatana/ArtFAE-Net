@@ -21,7 +21,7 @@ class Images(torch.utils.data.Dataset):
 
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--data-dir',type=Path,default=Path('data'));p.add_argument('--output',type=Path,required=True);p.add_argument('--epochs',type=int,default=20);p.add_argument('--batch-size',type=int,default=32);p.add_argument('--lr',type=float,default=.0001);p.add_argument('--seed',type=int,default=42);p.add_argument('--resume',type=Path);p.add_argument('--device',choices=['cpu','cuda'],default='cpu');p.add_argument('--booking-start');p.add_argument('--booking-end');p.add_argument('--freeze-backbone',action='store_true');p.add_argument('--cache-features',action='store_true');args=p.parse_args()
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--data-dir',type=Path,default=Path('data/processed'));p.add_argument('--output',type=Path,required=True);p.add_argument('--epochs',type=int,default=20);p.add_argument('--batch-size',type=int,default=32);p.add_argument('--lr',type=float,default=.0001);p.add_argument('--seed',type=int,default=42);p.add_argument('--resume',type=Path);p.add_argument('--device',choices=['cpu','cuda'],default='cpu');p.add_argument('--booking-start');p.add_argument('--booking-end');p.add_argument('--freeze-backbone',action='store_true');p.add_argument('--cache-features',action='store_true');args=p.parse_args()
     if args.cache_features and not args.freeze_backbone:p.error('--cache-features requires --freeze-backbone')
     if args.epochs<1 or args.batch_size<1:p.error('epochs and batch-size must be positive')
     device=device_for(args);torch.set_num_threads(4);torch.manual_seed(args.seed);np.random.seed(args.seed);random.seed(args.seed)

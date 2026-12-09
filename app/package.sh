@@ -24,7 +24,7 @@ cp app/requirements.txt "$STAGE/"
     '> with this snapshot. Extract it in a separate folder.**' '' "Built from commit $(git rev-parse --short HEAD) on $(date -u +%Y-%m-%d)." ''
   cat app/README.md; } > "$STAGE/README.md"
 cp "$STAGE/README.md" "$STAGE/app/README.md"
-cp src/artfae_balance/{__init__.py,model.py,heads.py,extract_features.py} "$STAGE/src/artfae_balance/"
+cp src/artfae_balance/{__init__.py,model.py,heads.py,extract_features.py,paths.py} "$STAGE/src/artfae_balance/"
 cp src/artfae/__init__.py "$STAGE/src/artfae/"
 cp src/artfae/features/{__init__.py,aesthetic.py} "$STAGE/src/artfae/features/"
 cp src/artfae/models/{__init__.py,network.py} "$STAGE/src/artfae/models/"

@@ -7,7 +7,7 @@ from artfae.evaluation.plots import render_run
 
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--results',type=Path,default=Path('results'));p.add_argument('--output',type=Path,required=True);p.add_argument('--plots',action='store_true');p.add_argument('--bootstrap',type=int,default=1000);p.add_argument('--data-dir',type=Path,default=Path('data'));args=p.parse_args();args.output.mkdir(parents=True,exist_ok=False)
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--results',type=Path,default=Path('results'));p.add_argument('--output',type=Path,required=True);p.add_argument('--plots',action='store_true');p.add_argument('--bootstrap',type=int,default=1000);p.add_argument('--data-dir',type=Path,default=Path('data/processed'));args=p.parse_args();args.output.mkdir(parents=True,exist_ok=False)
     rows=[];groups={}
     for file in sorted(args.results.rglob('validation_metrics.json')):
         if any('smoke' in part for part in file.relative_to(args.results).parts): continue

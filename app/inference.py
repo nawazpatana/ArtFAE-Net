@@ -5,7 +5,7 @@
   mode "r3"  Rare-emotion sensitivity: L/14 R3 (balanced sampler + presence head, lambda 0.3),
              experiments/runs/revision_B/step1/R3_s42-46. Raw logits only; the prior correction is not available here.
 
-Pure functions, no Streamlit. Per image, exactly as features_l14:
+Pure functions, no Streamlit. Per image, exactly as features_l14 (now data/features/clip-vit-l14-336/):
   1. artfae_balance.extract_features.load_image  (JPEG draft 512 px, exif_transpose, MAX_IMAGE_PIXELS=None)
   2. its HOOK: artfae.features.aesthetic extract() -> 28 attributes, describe() -> description
   3. CLIP ViT-L/14@336 (pinned revision, fp32): L2-normalised projected global embedding, patch tokens

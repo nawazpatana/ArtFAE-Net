@@ -143,7 +143,7 @@ def macro_f1_unambiguous(y_true, preds, n_class=9):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--mode", required=True, choices=["smoke", "full"])
-    ap.add_argument("--data-dir", type=Path, default=Path("data"))
+    ap.add_argument("--data-dir", type=Path, default=Path("data/processed"))
     ap.add_argument("--out-dir", type=Path, default=Path("results"))
     ap.add_argument("--batch-size", type=int, default=32)
     ap.add_argument("--epochs", type=int, default=30)

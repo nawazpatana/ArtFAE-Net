@@ -33,9 +33,11 @@ from select_stimuli import slug_year  # noqa: E402
 
 sys.path.insert(0, str(ROOT))
 from artfae_balance import EMOTIONS  # noqa: E402
+sys.path.insert(0, str(ROOT / "src"))
+from artfae_balance.paths import moved  # noqa: E402  (data layout of 2026-12-09)
 
 EX = APP / "assets/examples"
-VAL, TEST = ROOT / "data/artemis_balanced/val.csv", ROOT / "data/artemis_balanced/test.csv"
+VAL, TEST = ROOT / moved("data/artemis_balanced/val.csv"), ROOT / moved("data/artemis_balanced/test.csv")
 MIN_SIDE = 300
 
 
@@ -92,9 +94,9 @@ def main():
             for idx, c in rank(v, e["annotator_top"]).iterrows():
                 if idx in used_rows or artist_of(c.painting) in gallery_artists or c.image_path in test:
                     continue
-                if not Path(c.image_path).exists():
+                if not (ROOT / moved(c.image_path)).exists():
                     continue
-                with Image.open(c.image_path) as im:
+                with Image.open(ROOT / moved(c.image_path)) as im:
                     if min(im.size) < MIN_SIDE:
                         continue
                 cev = check(ac, wc, c)
@@ -123,7 +125,7 @@ def main():
     if a.apply:
         for old, new in zip(examples, new_examples):
             if old["file"] != new["file"]:
-                shutil.copy2(v.loc[new["val_row"], "image_path"], EX / new["file"])
+                shutil.copy2(ROOT / moved(v.loc[new["val_row"], "image_path"]), EX / new["file"])
                 (EX / old["file"]).unlink()
         (EX / "examples.json").write_text(json.dumps(new_examples, indent=1, ensure_ascii=False))
         print("examples.json updated; now rerun app/precompute_gallery.py")

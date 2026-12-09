@@ -318,7 +318,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__); sub=parser.add_subparsers(dest='command',required=True)
     for name,fn in [('audit',audit),('cache',cache),('train',train),('baseline',baseline),('infer',infer)]:
         p=sub.add_parser(name,help=fn.__doc__);p.set_defaults(fn=fn)
-        p.add_argument('--output',type=Path,required=True);p.add_argument('--data-dir',type=Path,default=Path('data'))
+        p.add_argument('--output',type=Path,required=True);p.add_argument('--data-dir',type=Path,default=Path('data/processed'))
         p.add_argument('--device',choices=['cpu','cuda'],default='cpu');p.add_argument('--booking-start');p.add_argument('--booking-end');p.add_argument('--batch-size',type=int,default=32)
         if name=='audit':p.add_argument('--verify-images',action='store_true')
         if name=='cache':p.add_argument('--resume-cache',action='store_true')
