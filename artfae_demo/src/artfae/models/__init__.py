@@ -1,1 +1,0 @@
-"""ArtFAE-Net research components."""
