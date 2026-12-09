@@ -36,11 +36,11 @@ The notebook offers B1 frozen/full ResNet training, preserved B2 validation, B3/
 
 GPU commands enforce the booking loaded from `docs/archive/shoal_booking.yaml`. Interrupt a running cell to request graceful checkpointing. If the child process is still saving after 30 seconds, inspect `ACTIVE_PROCESS.poll()` before starting anything else. Training resumes into a new output directory using the unchanged old configuration and `last.pt`.
 
-The held-out test set is not used by the notebook. Final evaluation remains a separate locked-protocol stage described in [TRAINING_GUIDE.md](../TRAINING_GUIDE.md).
+The held-out test set is not used by the notebook. Final evaluation remains a separate locked-protocol stage described in [TRAINING_GUIDE.md](../docs/TRAINING_GUIDE.md).
 
 ## Notebook environment
 
-Kernel and validation support are installed in the existing environment, and the kernel is registered as `artfae`. Optional dependencies are declared in `pyproject.toml` under `notebooks`; exact versions are recorded in `docs/notebook_environment.json`.
+Kernel and validation support are installed in the existing environment, and the kernel is registered as `artfae`. Optional dependencies are declared in `pyproject.toml` under `notebooks`; exact versions are recorded in `docs/archive/notebook_environment.json`.
 
 If setting up another approved account with the existing research environment:
 

@@ -30,7 +30,7 @@ These are exploratory validation intervals after model selection, with one seed 
 - `results/audit_decode_20261022/audit.json`: recorded counts reproduced, artwork IDs disjoint, no missing paths, no train/validation decoded-image failures, no train/validation annotation distribution mismatches after explicit spelling mapping.
 - `results/smoke_models_20261022/`: 32-train/16-validation real-image CPU checks for B3/B4/B5/M1; pretrained ResNet50 forward/backward and head optimizer step; M1 inference/overlay/region output and intervention evaluation. These nested artifacts are excluded from research comparisons.
 - `results/b2_inference_20261022/inference.json`: trained B2 image-only inference on a training artwork, with measured attributes and explicit absence of class-conditioned evidence.
-- `docs/phase0/preserved_artifacts.json`: original artifact hashes; verification confirms no original script/checkpoint/history/log modifications.
+- `docs/archive/phase0/preserved_artifacts.json`: original artifact hashes; verification confirms no original script/checkpoint/history/log modifications.
 - `results/comparison_completed_20261022/`: comparison CSV, independent-seed summaries, and paired validation intervals. Run directories contain JSON metrics, prediction CSVs, confusion matrices, per-class metrics, and learning curves for trained heads.
 
 ## Pending research
@@ -45,6 +45,6 @@ Seeds 43 and 44 completed under `results/cpu_replications_20261022`. Across seed
 
 Frozen ResNet50 completed 20 CPU epochs in `results/resnet50_frozen_cpu_20261022`; its highest logged validation macro-F1 was 0.252505 at epoch 16. The final independent checkpoint/raw-image verification and all-baseline consolidation command was declined, so those checks remain pending. Full-backbone ResNet fine-tuning has not run.
 
-The suite now passes 25 tests. Original-artwork inverse crop geometry and the separate locked-protocol test evaluator are implemented and synthetically tested; no actual test evaluation was performed. See `docs/CONTINUATION_20261022.md` for execution evidence, remaining limitations, and the declined action.
+The suite now passes 25 tests. Original-artwork inverse crop geometry and the separate locked-protocol test evaluator are implemented and synthetically tested; no actual test evaluation was performed. See `docs/archive/CONTINUATION_20261022.md` for execution evidence, remaining limitations, and the declined action.
 
 Further implementation increased the current suite to **33 passing tests**. `results/smoke_validation_study_20261022` verifies the prespecified, batched, resumable validation evidence-study workflow on one artwork; it remains labeled smoke. Recovery tests now prove exact CPU partial-epoch replay and selected-model preservation. No new research-training metrics or actual test results were produced by these checks.

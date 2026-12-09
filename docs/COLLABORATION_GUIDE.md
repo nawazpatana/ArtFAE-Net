@@ -4,7 +4,7 @@ Share the approved read-only dataset by a configurable `--data-dir`, not by copy
 
 Keep emotion order and split manifests identical. Compare manifest SHA256 values recorded in validation reports and feature-cache metadata. A collaborator's `image_path` values may be stale; loaders resolve `filename` beneath the configured image directory. Never modify the source manifests to accommodate a home directory.
 
-Use the existing environment when compatible. Compare `docs/phase0/environment.txt` and current package versions before changing packages. Checkpoint resume requires the matching configuration, cache, architecture, and normalization state; model-only weights are insufficient for continued training.
+Use the existing environment when compatible. Compare `docs/archive/phase0/environment.txt` and current package versions before changing packages. Checkpoint resume requires the matching configuration, cache, architecture, and normalization state; model-only weights are insufficient for continued training.
 
 Schedule GPU use within approved bookings. SIGINT/SIGTERM preserves the last completed epoch checkpoint; a new account can resume from an authorized shared checkpoint and an identical cache. Output directories must be new. Do not assume a process survives the booking transition. GPU start/end timestamps must include a timezone offset.
 

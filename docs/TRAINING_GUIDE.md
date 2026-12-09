@@ -1,8 +1,8 @@
 # Reproduction and booking-aware training
 
-For interactive use in VS Code, open [notebooks/07_ArtFAE_Training_and_Improvement.ipynb](notebooks/07_ArtFAE_Training_and_Improvement.ipynb). It covers training, controlled improvement trials, seed comparisons, ablations, checkpoint resume, and visual inspection. Start with the instructions in [notebooks/README.md](notebooks/README.md); expensive execution switches default to preview mode.
+For interactive use in VS Code, open [notebooks/07_ArtFAE_Training_and_Improvement.ipynb](../notebooks/07_ArtFAE_Training_and_Improvement.ipynb). It covers training, controlled improvement trials, seed comparisons, ablations, checkpoint resume, and visual inspection. Start with the instructions in [notebooks/README.md](../notebooks/README.md); expensive execution switches default to preview mode.
 
-Use the existing `/workspace/.venv/bin/python`. PyTorch/CUDA were not upgraded. `docs/phase0/environment.txt` captures starting versions; `docs/environment_current.txt` records the final environment. No private dataset paths are hard-coded.
+Use the existing `/workspace/.venv/bin/python`. PyTorch/CUDA were not upgraded. `docs/archive/phase0/environment.txt` captures starting versions; `docs/archive/environment_current.txt` records the final environment. No private dataset paths are hard-coded.
 
 1. Run unit tests and audit the dataset.
 2. Evaluate the existing B2 checkpoint on validation with `scripts/evaluate_existing_clip.py` (CPU only). Do not rerun the preserved baseline trainer: its original output paths are not overwrite-protected.
@@ -96,4 +96,4 @@ New `last.pt` checkpoints embed the full selected-model snapshot with its matchi
 
 CPU regression tests verify that discarding a partial epoch and replaying it from the last complete checkpoint reproduces uninterrupted weights, RNG state, scheduler state, and training losses exactly. Equivalent selected-model preservation is tested for the ResNet trainer with synthetic weights. Exact CUDA recovery remains pending the booking-time check.
 
-Separate model notebooks for **B1, B2, B3, B4, B5, and M1** are indexed in [notebooks/README.md](notebooks/README.md#separate-notebooks-by-model). B2 reuses its trained checkpoint; the other five provide model-specific training workflows.
+Separate model notebooks for **B1, B2, B3, B4, B5, and M1** are indexed in [notebooks/README.md](../notebooks/README.md#separate-notebooks-by-model). B2 reuses its trained checkpoint; the other five provide model-specific training workflows.

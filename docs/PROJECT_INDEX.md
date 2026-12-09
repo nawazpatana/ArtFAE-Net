@@ -1,6 +1,13 @@
 # ArtFAE-Net — project index
 
-**Do not move or rename anything listed here.** `experiments/runs/final_selection*.txt` record exact relative paths and SHA-256 hashes of checkpoints, logits, manifests, features, code and holdout files. Moving a file breaks its hash record.
+Maps every folder to the claim of the paper it supports, and keeps the provenance and cleanup log.
+
+**Layout change on 2026-12-09.** `runs/` became `experiments/runs/`; the paper-final tables moved to `results/`;
+`remaining_experiments/` became `experiments/remaining_experiments/`; `artfae_balance/` became `src/artfae_balance/`.
+The full old → new list is in [`path_changes_2026-12-09.md`](path_changes_2026-12-09.md). The `final_selection*.txt`
+files record exact relative paths and SHA-256 hashes, written before the change: they were not edited (the
+pre-registered `results/final_selection_v3.txt` is byte-identical). Read their `runs/...` paths through
+`artfae_balance.paths.moved()`. **Do not move or rename anything else listed here** without the same care.
 
 Paper: `paper/main.tex`, built with `tectonic` (TeX packages cached in `~/.cache/Tectonic`). Tables come from `paper/make_tables.py`, figures 1–5 from `paper/make_figures.py`, figure 6 from `paper/posthoc/attention_figure.py`, and `\val{}` numbers from `paper/check_claims.py` (which writes `paper/numbers.tex`). Python: `/workspace/.venv` (use `HF_HUB_OFFLINE=1`; CLIP weights are in `~/.cache/huggingface`).
 
@@ -30,8 +37,8 @@ Paper: `paper/main.tex`, built with `tectonic` (TeX packages cached in `~/.cache
 | `uploads/ArtEmis-20k.zip` | the original v2 upload (2026-10-26), byte-identical CSVs to the extracted package | §3.2 provenance |
 | `features/` (B/32), `features_l14/` (L/14@336), `features_l14_fresh_holdout/` | cached frozen CLIP features | §4.1, §6 |
 | `app/`, `app_bundle.tar.gz` | Streamlit demo (R1 default, R3 option) and its packaged bundle (the latest bundle) | demo |
-| `artfae_demo/` | older installed demo copy; its `.venv` runs the app and the tests | demo, tests |
-| `results/` | October 2026 phase-0 experiments (v1 B1–B5 baselines, smoke tests); `leakage_audit_20261102` is cited by the paper; `resnet50_frozen_cpu_*` and `clip_b32_full` are read by `experiments/runs/revision_A/code/t5_params.py` | history; §3 leakage |
+| `artfae_demo/` | the demo bundle extracted locally (built by `app/package.sh`; not in git since 2026-12-09); its `.venv` runs the app and the demo tests | demo, tests |
+| `results/` (untracked parts) | October 2026 phase-0 experiments (v1 B1–B5 baselines, smoke tests); `leakage_audit_20261102` is cited by the paper; `resnet50_frozen_cpu_*` and `clip_b32_full` are read by `experiments/runs/revision_A/code/t5_params.py` | history; §3 leakage |
 | `docs/`, root `*.md`, `notebooks/`, `configs/`, `tests/`, `logs/` | earlier guides, notebooks, configs, unit tests, extraction and training logs | history, reproducibility |
 
 ## Known hash mismatches in the draft selection files
