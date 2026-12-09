@@ -20,7 +20,8 @@ CLOUD = ROOT / "streamlit_cloud"
 REQ = CLOUD / "requirements.txt"
 CLOUD_ORDER = ("uv.lock", "Pipfile", "environment.yml", "requirements.txt", "pyproject.toml")
 CLOUD_ONLY = ("huggingface_hub",)  # pinned for Cloud only (the version transformers 4.57.6 works with)
-PYTHONS = ("3.12", "3.13", "3.14")  # 3.12 is the one to select; the others must not break the install
+PYTHONS = ("3.12", "3.13")  # 3.12 is the one to select; both run end to end (tests/test_cloud_assets.py)
+UNSUPPORTED = ("3.14", "3.15")  # transformers 4.57.6 cannot load CLIP on 3.14: no torch there, gallery mode
 CPU_WHEEL = re.compile(r"^torch @ https://download\.pytorch\.org/whl/cpu/torch-(?P<v>[\d.]+)%2Bcpu-"
                        r"cp(?P<a>\d+)-cp(?P<b>\d+)-manylinux_2_28_x86_64\.whl ; python_version == \"(?P<py>3\.\d+)\"$")
 
@@ -85,3 +86,22 @@ def test_resolves_on_linux_with_cpu_torch_only(py, tmp_path):
     assert not [s for s in resolved if re.match(r"^(nvidia|triton)", s, re.I)], "CUDA packages pulled in"
     torch = [s for s in resolved if s.startswith("torch")]
     assert len(torch) == 1 and f"cp{py.replace('.', '')}" in torch[0] and "%2Bcpu" in torch[0], torch
+
+
+@pytest.mark.parametrize("py", UNSUPPORTED)
+def test_unsupported_python_installs_without_torch(py, tmp_path):
+    """No torch line applies, so torch is not installed: the Cloud entry then runs the gallery and logs the fix
+    (tests/test_cloud_assets.py). On 3.14 torch used to install and the model then failed to load."""
+    uv = shutil.which("uv")
+    if not uv:
+        pytest.skip("uv is not installed")
+    out = tmp_path / "r.txt"
+    r = subprocess.run([uv, "pip", "compile", str(REQ), "--python-version", py, "--python-platform",
+                        "x86_64-manylinux_2_28", "--no-header", "--quiet", "-o", str(out)],
+                       capture_output=True, text=True, timeout=600)
+    if r.returncode and re.search(r"fetch|connect|dns|network|timed out|offline", r.stderr, re.I):
+        pytest.skip("no network")
+    assert r.returncode == 0, r.stderr
+    resolved = [s for s in out.read_text().splitlines() if s and not s.lstrip().startswith("#")]
+    assert not [s for s in resolved if re.match(r"^(torch|nvidia|triton)", s, re.I)]
+    assert any(s.startswith("streamlit==") for s in resolved)

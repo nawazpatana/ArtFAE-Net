@@ -6,9 +6,14 @@ cloud_live mode), not artfae_demo/ and not this disk. A file the app reads that 
   2. The entry point, its requirements and the app's own modules must be tracked.
   3. Every file under app/ that the app actually opens in gallery mode (Cloud's torch-free mode: page load, an
      example, Compare, About) must be tracked; recorded with an audit hook on open().
+  4. Live mode (cloud_live, what an upload runs): Cloud installs streamlit_cloud/requirements.txt only on the Python
+     versions in CLOUD_PYTHONS, the CLIP vision tower loads on this Python, and a model load plus one prediction
+     in a fresh process opens only tracked repository files and stays under Cloud's memory limit.
 
   artfae_demo/.venv/bin/python -m pytest -c pytest-demo.ini tests/test_cloud_assets.py
 """
+import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -101,3 +106,120 @@ def test_files_the_app_opens_in_gallery_mode_are_tracked(monkeypatch):
     assert "app/assets/precomputed/gallery.json" in assets and "app/assets/examples/examples.json" in assets, assets
     assert "app/assets/wikiart_index.npz" not in opened  # local-only: never read outside full mode
     assert missing(opened) == []
+
+
+# --------------------------------------------------------------------------- live mode (cloud_live)
+# Pythons on which the Cloud entry was run end to end (CLIP download, model load, one upload) with exactly
+# streamlit_cloud/requirements.txt, in a clean clone. Not 3.14: transformers 4.57.6 cannot build
+# CLIPVisionModelWithProjection there ("'CLIPConfig' object has no attribute 'hidden_size'"), so the app installed
+# but showed "The model could not be loaded" (2026-12-09). Add a version here, and its torch line to the
+# requirements, only after running the app on it.
+CLOUD_PYTHONS = ("3.12", "3.13")
+CLOUD_MEMORY_LIMIT_MIB = 2.7 * 1024  # Community Cloud's documented maximum ("approximately 2.7GBs", Feb 2024)
+REQ = ROOT / "streamlit_cloud/requirements.txt"
+
+
+def entry_cloud_mode():
+    """SUPPORTED_PYTHONS and cloud_mode() from the Cloud entry, without running the app."""
+    import ast
+    src = (ROOT / "streamlit_cloud/streamlit_app.py").read_text(encoding="utf-8")
+    keep = [n for n in ast.parse(src).body
+            if (isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "SUPPORTED_PYTHONS")
+            or (isinstance(n, ast.FunctionDef) and n.name == "cloud_mode")]
+    ns = {"os": __import__("os"), "sys": sys}
+    exec(compile(ast.Module(body=keep, type_ignores=[]), "streamlit_app.py", "exec"), ns)
+    return ns["SUPPORTED_PYTHONS"], ns["cloud_mode"]
+
+
+def test_live_mode_pythons_agree_entry_requirements_and_this_test():
+    marked = re.findall(r'^torch @ \S+ ; python_version == "(3\.\d+)"$', REQ.read_text(), re.M)
+    supported, _ = entry_cloud_mode()
+    assert sorted(marked) == sorted(CLOUD_PYTHONS) == sorted(supported)
+
+
+@pytest.mark.parametrize("version,env,mode,warns", [
+    ((3, 12, 3), {}, "cloud_live", False),
+    ((3, 13, 1), {}, "cloud_live", False),
+    ((3, 14, 0), {}, "gallery", True),       # what Cloud ran: the install had no torch line for 3.14
+    ((3, 15, 0), {}, "gallery", True),
+    ((3, 14, 0), {"APP_MODE": "gallery"}, "gallery", False),
+    ((3, 12, 3), {"APP_MODE": "gallery"}, "gallery", False),
+])
+def test_cloud_entry_runs_live_mode_only_on_a_supported_python(version, env, mode, warns):
+    """On an unsupported Python the entry runs the gallery and logs how to redeploy, instead of every upload
+    failing with "The model could not be loaded"."""
+    _, cloud_mode = entry_cloud_mode()
+    got, msg = cloud_mode(version, env)
+    assert got == mode and (msg is not None) == warns
+    if warns:
+        assert f"Python {version[0]}.{version[1]}" in msg and "Python 3.12" in msg and "Advanced settings" in msg
+
+
+def test_clip_vision_tower_loads_on_this_python(tmp_path):
+    """The step that failed on Cloud's Python 3.14, offline: a tiny CLIP saved as CLIPModel, loaded the way
+    app/inference.py loads the vision tower (CLIPVisionModelWithProjection.from_pretrained, .bin weights)."""
+    pytest.importorskip("torch")
+    tr = pytest.importorskip("transformers")
+    small = {"hidden_size": 16, "intermediate_size": 32, "num_hidden_layers": 1, "num_attention_heads": 2}
+    cfg = tr.CLIPConfig(text_config=small, projection_dim=8,
+                        vision_config={**small, "image_size": 28, "patch_size": 14, "projection_dim": 8})
+    tr.CLIPModel(cfg).save_pretrained(tmp_path, safe_serialization=False)
+    vision = tr.CLIPVisionModelWithProjection.from_pretrained(tmp_path, use_safetensors=False)
+    assert vision.config.hidden_size == 16
+
+
+LIVE_PROBE = r"""
+import json, sys
+from pathlib import Path
+root = Path(sys.argv[1]).resolve()
+envs = {Path(sys.prefix).resolve(), Path(sys.base_prefix).resolve()}  # the interpreter (its venv may sit in the repo)
+opened = set()
+def hook(event, args):
+    if event == "open" and args and isinstance(args[0], (str, bytes, Path)):
+        p = Path(args[0].decode() if isinstance(args[0], bytes) else args[0])
+        try:
+            p = p.resolve()
+            if not p.is_file() or any(e == p or e in p.parents for e in envs):  # files actually read
+                return
+            rel = p.relative_to(root).as_posix()
+        except (ValueError, OSError):
+            return
+        if "__pycache__" not in rel:
+            opened.add(rel)
+sys.addaudithook(hook)
+sys.path.insert(0, str(root / "app"))
+import inference as inf
+engine = inf.load_engine(device="cpu", vision_only=True)  # what cloud_live loads: R1 and R3, 5 seeds each
+example = json.loads((root / "app/assets/examples/examples.json").read_text())[0]["file"]
+for mode in ("r1", "r3"):
+    inf.predict_path(engine, root / "app/assets/examples" / example, mode=mode, prior_correction=False)
+# VmHWM: this process's peak RSS since exec (getrusage's ru_maxrss would include the parent's peak at fork)
+hwm = next(int(l.split()[1]) for l in open("/proc/self/status") if l.startswith("VmHWM:")) / 1024
+print(json.dumps({"opened": sorted(opened), "peak_rss_mib": hwm}))
+"""
+
+
+def test_live_mode_opens_only_tracked_files_and_fits_in_cloud_memory(tmp_path):
+    """Model load + one prediction per mode, as on Cloud (CPU, vision tower only), in a fresh process: every
+    repository file it opens (heads, normalisers, priors, text embeddings, code) is in git, peak memory < limit."""
+    pytest.importorskip("torch")
+    pytest.importorskip("transformers")
+    hub = pytest.importorskip("huggingface_hub")
+    import inference as inf
+    if not isinstance(hub.try_to_load_from_cache(inf.CLIP_MODEL, "pytorch_model.bin", revision=inf.CLIP_REVISION), str):
+        pytest.skip("the pinned CLIP checkpoint is not in the local Hugging Face cache")
+    probe = tmp_path / "probe.py"
+    probe.write_text(LIVE_PROBE)
+    env = {k: v for k, v in __import__("os").environ.items() if k != "APP_MODE"}
+    r = subprocess.run([sys.executable, str(probe), str(ROOT)], capture_output=True, text=True, timeout=900,
+                       env={**env, "CUDA_VISIBLE_DEVICES": "", "HF_HUB_OFFLINE": "1", "APP_MODE": "cloud_live"})
+    assert r.returncode == 0, r.stderr[-3000:]
+    out = json.loads(r.stdout.strip().splitlines()[-1])
+    files = set(subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True)
+                .stdout.decode().split("\0"))
+    opened = set(out["opened"])
+    assert {f"app/assets/models/{m}/s{s}/best.pt" for m in ("r1", "r3") for s in range(42, 47)} <= opened
+    assert "app/assets/text_embeddings.npz" in opened
+    assert sorted(p for p in opened if p not in files) == [], "opened in live mode but not in git"
+    print(f"live mode peak RSS: {out['peak_rss_mib']:.0f} MiB (limit {CLOUD_MEMORY_LIMIT_MIB:.0f})")
+    assert out["peak_rss_mib"] < CLOUD_MEMORY_LIMIT_MIB, out["peak_rss_mib"]

@@ -146,8 +146,10 @@ APP_MODE=gallery streamlit run app/streamlit_app.py      # torch-free: the 12 ex
 ```
 
 Streamlit Community Cloud runs `streamlit_cloud/streamlit_app.py` with `streamlit_cloud/requirements.txt`
-(CPU-only torch, about 1.7 GB of memory). When deploying, select **Python 3.12** under "Advanced settings"; Python
-cannot be changed after deployment (delete the app and deploy it again). `tests/test_cloud_requirements.py` checks
+(CPU-only torch, about 1.7 GB of memory). When deploying, select **Python 3.12** under "Advanced settings" (3.13 also
+works; **not 3.14**, which Cloud may preselect: transformers 4.57.6 cannot load CLIP there, so the app falls back to
+the example gallery and says so in its log). Python cannot be changed after deployment (delete the app and deploy it
+again). `tests/test_cloud_requirements.py` checks
 that Cloud picks that file and that it resolves on Linux. `app/package.sh` builds a standalone bundle (`app_bundle.tar.gz`, folder `artfae_demo/`);
 it is not kept in git. Setup details, laptops without a GPU and the settings: [`app/README.md`](app/README.md).
 

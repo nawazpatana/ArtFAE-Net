@@ -6,15 +6,16 @@
 # there takes precedence over any at the repository root (the root pyproject.toml is for the research code). Keep
 # uv.lock, Pipfile and environment.yml out of this folder: Cloud would prefer them to this file.
 #
-# Python: select 3.12 in "Advanced settings" when deploying (the version the models were evaluated with and the
-# one tests/test_cloud_requirements.py installs into). Python cannot be changed after deployment; to change it,
-# delete the app and deploy it again.
+# Python: select 3.12 in "Advanced settings" when deploying (the version the models were evaluated with). 3.13 also
+# works (run end to end). NOT 3.14 or later: transformers 4.57.6 cannot build the CLIP vision tower there, so the
+# app would install but show "The model could not be loaded". Python cannot be changed after deployment; to change
+# it, delete the app and deploy it again (Cloud may preselect its newest Python: check the dropdown).
 # torch is referenced by its exact wheel URL (with an extra index URL instead, uv, Cloud's installer, may resolve
-# other packages from the PyTorch index). A wheel exists per Python version, so each line carries a marker; without
-# one for the selected Python, the install fails with "Error installing requirements".
+# other packages from the PyTorch index). One line per verified Python (tests/test_cloud_assets.py CLOUD_PYTHONS);
+# on any other Python torch is not installed and streamlit_cloud/streamlit_app.py runs the example gallery only,
+# logging which Python it found and how to redeploy.
 torch @ https://download.pytorch.org/whl/cpu/torch-2.13.0%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl ; python_version == "3.12"
 torch @ https://download.pytorch.org/whl/cpu/torch-2.13.0%2Bcpu-cp313-cp313-manylinux_2_28_x86_64.whl ; python_version == "3.13"
-torch @ https://download.pytorch.org/whl/cpu/torch-2.13.0%2Bcpu-cp314-cp314-manylinux_2_28_x86_64.whl ; python_version == "3.14"
 transformers==4.57.6
 tokenizers==0.22.2
 safetensors==0.8.0

@@ -8,6 +8,12 @@ streamlit_cloud/requirements.txt (the dependency file next to the entry point), 
 Runs app/streamlit_app.py unchanged with APP_MODE=cloud_live (an APP_MODE set in the environment still wins,
 e.g. APP_MODE=gallery for the torch-free version).
 
+Python: live mode runs only on SUPPORTED_PYTHONS, the versions that have a CPU torch wheel line in the requirements
+and were run end to end. On another Python (Cloud may preselect its newest, e.g. 3.14, where transformers 4.57.6
+cannot build the CLIP vision tower) the install succeeds without torch; the app then runs in gallery mode, and the
+log says which Python it found and how to redeploy, instead of every upload failing with "The model could not be
+loaded".
+
 Fresh modules after a git pull: Streamlit Cloud updates the files of a running app without restarting the
 Python process, and Streamlit only reloads modules next to the main script (this folder). The app's own modules
 in app/ would stay the old versions in sys.modules while app/streamlit_app.py (run anew every time) is already
@@ -28,6 +34,7 @@ import types
 from pathlib import Path
 
 APP_DIR = Path(__file__).resolve().parents[1] / "app"
+SUPPORTED_PYTHONS = ("3.12", "3.13")  # = the torch lines in streamlit_cloud/requirements.txt (tests/test_cloud_assets.py)
 OWN_MODULES = ("core", "i18n", "ui", "gallery", "inference", "visual", "iconography")  # app/*.py modules the app imports by name
 _STATE = "_artfae_module_stamps"  # survives Streamlit's reruns: {module name: (mtime_ns, size) at import}
 
@@ -124,7 +131,24 @@ def record_stamps():
                 pass
 
 
-os.environ.setdefault("APP_MODE", "cloud_live")
+def cloud_mode(version_info=sys.version_info, env=os.environ) -> tuple:
+    """(APP_MODE to run, log message or None). An APP_MODE in the environment wins; cloud_live needs a Python in
+    SUPPORTED_PYTHONS, otherwise the torch-free gallery mode runs."""
+    py = f"{version_info[0]}.{version_info[1]}"
+    mode = env.get("APP_MODE", "cloud_live")
+    if mode == "cloud_live" and py not in SUPPORTED_PYTHONS:
+        return "gallery", (f"ArtFAE-Net: this app runs on Python {py}, but live analysis needs Python "
+                           f"{' or '.join(SUPPORTED_PYTHONS)} (torch CPU wheel and transformers 4.57.6; see "
+                           "streamlit_cloud/requirements.txt). Showing the example gallery only. Fix: delete the app on "
+                           "Streamlit Cloud and deploy it again with Python 3.12 under 'Advanced settings'.")
+    return mode, None
+
+
+_mode, _warning = cloud_mode()
+if _warning and not os.environ.get("_ARTFAE_PYTHON_WARNED"):
+    print(_warning, file=sys.stderr, flush=True)  # once per process, into the Cloud log
+    os.environ["_ARTFAE_PYTHON_WARNED"] = "1"
+os.environ["APP_MODE"] = _mode
 install_import_stamps()
 drop_stale_modules()
 try:

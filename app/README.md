@@ -89,7 +89,7 @@ On macOS and Windows, the default torch wheel already works without a GPU.
   sentences, `app/build_text_embeddings.py`). Its outputs equal the full pipeline on the CPU bit for bit
   (`app/verify_cloud_live.py`, 20 validation images). Peak memory is about 1.7 GB.
 - Streamlit Community Cloud runs `streamlit_cloud/streamlit_app.py` (sets `APP_MODE=cloud_live`) with
-  `streamlit_cloud/requirements.txt` (deploy with Python 3.12, chosen under "Advanced settings"); `APP_MODE=gallery` in the environment switches it to the torch-free version.
+  `streamlit_cloud/requirements.txt` (deploy with Python 3.12, chosen under "Advanced settings"; 3.13 also works, 3.14 runs the gallery only); `APP_MODE=gallery` in the environment switches it to the torch-free version.
 
 ```bash
 APP_MODE=cloud_live streamlit run app/streamlit_app.py
