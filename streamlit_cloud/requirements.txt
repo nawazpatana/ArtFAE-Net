@@ -1,9 +1,20 @@
 # ArtFAE-Net demo on Streamlit Community Cloud (APP_MODE=cloud_live): precomputed gallery + live CPU inference
-# for uploads. Python 3.12 on Linux x86_64 (the Cloud image). Same versions as app/requirements.txt, except a
-# CPU-only torch wheel (no CUDA libraries) and pillow-heif for iPhone HEIC uploads.
-# torch is referenced by its exact wheel URL: with an extra index URL instead, uv (Cloud's installer) may
-# resolve other packages from the PyTorch index.
-torch @ https://download.pytorch.org/whl/cpu/torch-2.13.0%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl
+# for uploads, Linux x86_64 (the Cloud image). Same versions as app/requirements.txt, except a CPU-only torch wheel
+# (no CUDA libraries) and a huggingface_hub pin.
+#
+# Cloud uses this file because it sits next to the entrypoint (streamlit_cloud/streamlit_app.py): a dependency file
+# there takes precedence over any at the repository root (the root pyproject.toml is for the research code). Keep
+# uv.lock, Pipfile and environment.yml out of this folder: Cloud would prefer them to this file.
+#
+# Python: select 3.12 in "Advanced settings" when deploying (the version the models were evaluated with and the
+# one tests/test_cloud_requirements.py installs into). Python cannot be changed after deployment; to change it,
+# delete the app and deploy it again.
+# torch is referenced by its exact wheel URL (with an extra index URL instead, uv, Cloud's installer, may resolve
+# other packages from the PyTorch index). A wheel exists per Python version, so each line carries a marker; without
+# one for the selected Python, the install fails with "Error installing requirements".
+torch @ https://download.pytorch.org/whl/cpu/torch-2.13.0%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl ; python_version == "3.12"
+torch @ https://download.pytorch.org/whl/cpu/torch-2.13.0%2Bcpu-cp313-cp313-manylinux_2_28_x86_64.whl ; python_version == "3.13"
+torch @ https://download.pytorch.org/whl/cpu/torch-2.13.0%2Bcpu-cp314-cp314-manylinux_2_28_x86_64.whl ; python_version == "3.14"
 transformers==4.57.6
 tokenizers==0.22.2
 safetensors==0.8.0
