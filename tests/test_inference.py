@@ -24,7 +24,7 @@ import inference as inf  # noqa: E402
 from artfae.features.aesthetic import NAMES, describe  # noqa: E402
 
 VAL = ROOT / "data/artemis_balanced/val.csv"
-RUNS = ROOT / "runs"
+RUNS = ROOT / "experiments/runs"
 RUN_DIRS = {"r1": "revision_B/step1/R1_s{s}", "r3": "revision_B/step1/R3_s{s}"}  # app mode -> frozen runs
 HAVE_DATA = VAL.exists() and all((RUNS / d.format(s=42) / "val_logits.npy").exists() for d in RUN_DIRS.values())
 
@@ -129,16 +129,17 @@ def test_bundle_matches_frozen_runs():
     import json
     import torch
     from artfae_balance.losses import PresenceBCE
-    sel = json.loads((RUNS / "final_selection_v3.txt").read_text())
+    from artfae_balance.paths import registry_key
+    sel = json.loads((ROOT / "results/final_selection_v3.txt").read_text())
     for mode, key in (("r1", "R1"), ("r3", "R3")):
         assert sel["models"][key]["checkpoint_selection"] == "min val softCE"
         for s in inf.SEEDS:
             run = RUN_DIRS[mode].format(s=s)
-            assert f"runs/{run}" in sel["models"][key]["runs"]
+            assert registry_key(f"experiments/runs/{run}") in sel["models"][key]["runs"]  # frozen record: old paths
             for f in ("best.pt", "normalizer.json", "config.json"):
                 assert sha(APP / f"assets/models/{mode}/s{s}/{f}") == sha(RUNS / run / f)
             for f in ("best.pt", "config.json"):
-                assert sha(APP / f"assets/models/{mode}/s{s}/{f}") == sel["checkpoint_sha256"][f"runs/{run}/{f}"]
+                assert sha(APP / f"assets/models/{mode}/s{s}/{f}") == sel["checkpoint_sha256"][registry_key(f"experiments/runs/{run}/{f}")]
             cfg = json.loads((RUNS / run / "config.json").read_text())
             assert json.loads((APP / f"assets/models/{mode}/s{s}/dims.json").read_text()) == cfg["dims"]
     tr = pd.read_csv(ROOT / "data/artemis_balanced/train.csv")

@@ -161,7 +161,7 @@ Switch models and languages in the sidebar. Switch between light and dark mode i
 | `app/assets/examples/` | 12 validation artworks and their ArtEmis annotations; `rights_check.json` records the image-rights check (artist died before 1956, created before 1931, 2D), run with `app/check_gallery_rights.py` in the repository |
 | `app/assets/precomputed/gallery.json`, `app/assets/text_embeddings.npz` | precomputed example results; CLIP text embeddings of the 27 descriptions |
 | `app/assets/results.json` | fresh-holdout and earlier test results shown on the About page |
-| `artfae_balance/`, `src/artfae/` | the unchanged research modules the pipeline imports |
+| `src/artfae_balance/`, `src/artfae/` | the unchanged research modules the pipeline imports |
 | `tests/` | the demo's tests (`test_inference.py`, `test_wording.py`, `test_feedback2.py`, `test_iconography.py`). The consistency check needs the research data, so it skips here. |
 
 Run the tests with `pip install pytest`, then `pytest tests` (in the bundle, `tests/` holds only the demo's tests).

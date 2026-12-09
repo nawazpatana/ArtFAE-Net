@@ -1,10 +1,10 @@
 """Third and last test evaluation: L/14@336 (7x7-pooled) R1 / R3, pre-registered.
 
   select : 5-seed val table (raw and prior-corrected) for every model, then writes
-           runs/final_selection_v2.txt (models, comparisons, metric definitions, timestamp, sha256 of
+           experiments/runs/final_selection_v2.txt (models, comparisons, metric definitions, timestamp, sha256 of
            all code and of every checkpoint / logit file used). Never reads test.
   test   : refuses unless final_selection_v2.txt exists and every hash still matches; runs once
-           (runs/final_eval_v2/ is create-once). Writes test logits for the L/14 runs, summary,
+           (results/final_eval_v2/ is create-once). Writes test logits for the L/14 runs, summary,
            per-class, sentiment, bootstrap and ensemble tables.
 
 Definitions (fixed here, recorded in the selection file):
@@ -42,10 +42,10 @@ from artfae_balance import EMOTIONS  # noqa: E402
 from artfae_balance.evaluate import evaluate, load_targets, softmax  # noqa: E402
 
 SEEDS = [42, 43, 44, 45, 46]
-OLD_TEST = ROOT / "runs/final_eval/test"
+OLD_TEST = ROOT / "experiments/runs/final_eval/test"
 # key: (label, run prefix, existing test-logit file pattern or None = compute from best.pt on L/14 features)
 MODELS = {
-    "R0n": ("R0n  B/32 paper 14K", "R0n_paper14k", ROOT / "runs/final_eval/baseline_test/R0n_s{s}_test_logits.npy"),
+    "R0n": ("R0n  B/32 paper 14K", "R0n_paper14k", ROOT / "experiments/runs/final_eval/baseline_test/R0n_s{s}_test_logits.npy"),
     "B32_R1": ("R1   B/32", "R1", OLD_TEST / "R1_s{s}_test_logits.npy"),
     "B32_R3": ("R3   B/32", "R3_lam0.3", OLD_TEST / "R3_s{s}_test_logits.npy"),
     "B32_R4b": ("R4b  B/32", "R4b_textq_gate", OLD_TEST / "R4b_s{s}_test_logits.npy"),
@@ -68,15 +68,15 @@ SENT = [["amusement", "awe", "contentment", "excitement"], ["anger", "disgust", 
 SIDX = [[EMOTIONS.index(e) for e in g] for g in SENT]
 COLS = ["macro-F1", "acc", "balAcc", "softCE(T)", "Brier(T)", "anger AP", "fear AP", "mean anger+fear AP",
         "disgust F1", "neg-sentiment F1", "sentiment macro-F1", "anger AUROC"]
-OUT = ROOT / "runs/final_eval_v2"
-SELECTION = ROOT / "runs/final_selection_v2.txt"
+OUT = ROOT / "results/final_eval_v2"
+SELECTION = ROOT / "experiments/runs/final_selection_v2.txt"
 CODE = ["scripts/final_eval_v2.py", "scripts/run_l14_ladder.sh", "scripts/run_l14_ladder_s45_46.sh",
         "scripts/run_extract_l14.sh", "scripts/val_prior_table.py", "scripts/final_eval.py",
         "scripts/baseline_eval.py", "scripts/run_ladder.sh", "scripts/m1_paper_logits.py",
-        "artfae_balance/train_backbone.py", "artfae_balance/extract_features_backbone.py",
-        "artfae_balance/train.py", "artfae_balance/model.py", "artfae_balance/heads.py",
-        "artfae_balance/losses.py", "artfae_balance/data.py", "artfae_balance/evaluate.py",
-        "artfae_balance/extract_features.py", "src/artfae/models/network.py",
+        "src/artfae_balance/train_backbone.py", "src/artfae_balance/extract_features_backbone.py",
+        "src/artfae_balance/train.py", "src/artfae_balance/model.py", "src/artfae_balance/heads.py",
+        "src/artfae_balance/losses.py", "src/artfae_balance/data.py", "src/artfae_balance/evaluate.py",
+        "src/artfae_balance/extract_features.py", "src/artfae/models/network.py",
         "src/artfae/evaluation/metrics.py", "src/artfae/features/aesthetic.py"]
 VAL_CSV, TEST_CSV = ROOT / "data/artemis_balanced/val.csv", ROOT / "data/artemis_balanced/test.csv"
 
@@ -86,7 +86,7 @@ def sha(p):
 
 
 def run_dir(m, s):
-    return ROOT / "runs" / f"{MODELS[m][1]}_s{s}"
+    return ROOT / "experiments/runs" / f"{MODELS[m][1]}_s{s}"
 
 
 def artifacts():
@@ -192,7 +192,7 @@ def select():
         "seeds": SEEDS,
         "primary_model": lab(PRIMARY) + " = L/14 R3 (lambda 0.3) + prior correction log(val_prior) - log(train_prior)",
         "secondary_models": [lab(x) for x in SECONDARY],
-        "context_models": [lab(x) for x in CONTEXT] + ["B/32 test logits reused from runs/final_eval (existing)"],
+        "context_models": [lab(x) for x in CONTEXT] + ["B/32 test logits reused from experiments/runs/final_eval (existing)"],
         "run_prefixes": {m: v[1] for m, v in MODELS.items()},
         "comparisons": [{"name": n, "A": lab(a), "B": lab(b)} for n, a, b in COMPARISONS],
         "bootstrap": {"metrics": BOOT_METRICS, "resamples": N_BOOT, "rng_seed": BOOT_SEED,

@@ -6,7 +6,7 @@ softCE(T)/Brier(T): a temperature is refit on val for each row (raw and correcte
 two columns are in-sample. Sentiment: positive = amusement+awe+contentment+excitement, negative =
 anger+disgust+fear+sadness, something_else; hard metrics on artworks with a unique top sentiment.
 
-usage: python scripts/val_prior_table.py   -> runs/val_prior_table.md
+usage: python scripts/val_prior_table.py   -> experiments/runs/val_prior_table.md
 """
 import json
 import sys
@@ -18,7 +18,7 @@ from scipy.optimize import minimize_scalar
 from sklearn.metrics import f1_score
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "src"))
 from artfae_balance import EMOTIONS  # noqa: E402
 from artfae_balance.evaluate import evaluate, load_targets, softmax  # noqa: E402
 
@@ -70,7 +70,7 @@ def main():
         res = {"raw": [], "prior-corrected": []}
         shifts = []
         for s in seeds:
-            d = ROOT / "runs" / f"{prefix}_s{s}"
+            d = ROOT / "experiments/runs" / f"{prefix}_s{s}"
             logits = np.load(d / "val_logits.npy").astype(np.float64)
             tr = pd.read_csv(ROOT / json.loads((d / "config.json").read_text())["train_manifest"])
             delta = LOG_VAL_PRIOR - np.log(tr[[f"p_{e}" for e in EMOTIONS]].to_numpy().mean(0) + 1e-8)
@@ -84,7 +84,7 @@ def main():
             sh = f"{np.mean(shifts):.3f}" if kind != "raw" else "–"
             lines.append(f"| {label} | {len(seeds)} | {kind} | {sh} | " + " | ".join(cells) + " |")
     out = "\n".join(lines) + "\n"
-    (ROOT / "runs/val_prior_table.md").write_text(out)
+    (ROOT / "experiments/runs/val_prior_table.md").write_text(out)
     print(out)
 
 

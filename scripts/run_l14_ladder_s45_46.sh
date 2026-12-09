@@ -2,11 +2,12 @@
 # L/14@336 (7x7-pooled) R1 and R3 (lambda 0.3), seeds 45-46 (completes 5 seeds); same config, dims from the features. Val only.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+export PYTHONPATH="src${PYTHONPATH:+:$PYTHONPATH}"  # artfae_balance and artfae live in src/
 export PYTHONDONTWRITEBYTECODE=1
 PY=/workspace/.venv/bin/python
 for seed in 45 46; do
     for spec in "L14_R1|" "L14_R3_lam0.3|--sampler --lambda-present 0.3"; do
-        name=${spec%%|*}; flags=${spec#*|}; out="runs/${name}_s${seed}"
+        name=${spec%%|*}; flags=${spec#*|}; out="experiments/runs/${name}_s${seed}"
         [ -f "$out/val_logits.npy" ] && { echo "skip $out"; continue; }
         echo "$(date +%T) train $out $flags"
         $PY -m artfae_balance.train_backbone --out "$out" --seed "$seed" \

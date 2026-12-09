@@ -28,7 +28,7 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 STUDY = Path(__file__).resolve().parent
-HOLDOUT = ROOT / "runs/revision_B/fresh_holdout/holdout.csv"
+HOLDOUT = ROOT / "experiments/runs/revision_B/fresh_holdout/holdout.csv"
 ATTRS = ROOT / "features_l14_fresh_holdout/attributes.npy"  # row-aligned with holdout.csv
 sys.path.insert(0, str(STUDY))
 from common import EMOTIONS  # noqa: E402

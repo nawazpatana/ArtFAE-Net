@@ -1,0 +1,13 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+type: software
+title: "ArtFAE-Net: artwork emotion distribution prediction with frozen CLIP"
+version: 0.1.0
+license: MIT
+authors:
+  - given-names: Nawazish
+    family-names: Hussain
+    affiliation: "National Taichung University of Education"
+  - given-names: Shih-Yun
+    family-names: Lu
+    affiliation: "National Taichung University of Education"

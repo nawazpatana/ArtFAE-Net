@@ -1,7 +1,7 @@
 # ArtFAE-Net human-evaluation study
 
 A study app, separate from the demo (`app/`). It reuses the demo's look (`app/ui.py`) and emotion names
-(`app/i18n.py`) without changing them, in English and Traditional Chinese. Nothing in `app/`, the models or `runs/` is modified.
+(`app/i18n.py`) without changing them, in English and Traditional Chinese. Nothing in `app/`, the models or `experiments/runs/` is modified.
 
 ## Flow
 

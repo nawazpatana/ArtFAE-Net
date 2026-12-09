@@ -24,7 +24,7 @@ def main() -> None:
             name=variant if args.seeds==[42] else f'{variant}_seed{seed}'
             config=yaml.safe_load((repository/'configs'/f'{variant}.yaml').read_text());config['seed']=seed
             config_file=configs/f'{name}.yaml';config_file.write_text(yaml.safe_dump(config,sort_keys=False))
-            command=[sys.executable,str(repository/'scripts/artfae.py'),'train','--cache',str(args.cache),'--config',str(config_file),'--output',str(args.output/name)]
+            command=[sys.executable,str(repository/'scripts/artfae_cli.py'),'train','--cache',str(args.cache),'--config',str(config_file),'--output',str(args.output/name)]
             with (args.output/f'{name}.log').open('w') as log:
                 subprocess.run(command,check=True,stdout=log,stderr=subprocess.STDOUT)
             print(f'{name} completed; {args.output/name}',flush=True)

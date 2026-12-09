@@ -2,11 +2,11 @@
 
   select : val summary (mean ± SD over seeds) -> primary model by the pre-registered rule
            (highest mean val macro-F1; within 0.005, higher mean anger+fear presence AP wins).
-           Writes runs/final_selection.txt (timestamp + sha256 of every code file) and
-           runs/final_eval/val_summary.md. Never reads test.
-  test   : requires runs/final_selection.txt with unchanged code hashes; runs once.
+           Writes experiments/runs/final_selection.txt (timestamp + sha256 of every code file) and
+           experiments/runs/final_eval/val_summary.md. Never reads test.
+  test   : requires experiments/runs/final_selection.txt with unchanged code hashes; runs once.
            Test logits for every seed, artfae_balance.evaluate reports, val-fitted temperature,
-           test summary, paired bootstrap, per-class F1. Output: runs/final_eval/.
+           test summary, paired bootstrap, per-class F1. Output: experiments/runs/final_eval/.
 
 usage: python scripts/final_eval.py select | test
 """
@@ -33,12 +33,12 @@ RUNS = {"R1": "R1", "R2b": "R2b_sampler", "R3": "R3_lam0.3", "R3g": "R3g_gate", 
 SEEDS = [42, 43, 44, 45, 46]
 LADDER = [("R2b", "R1"), ("R3", "R2b"), ("R3g", "R3"), ("R4b", "R3g")]
 TIE = 0.005
-OUT = ROOT / "runs/final_eval"
-SELECTION = ROOT / "runs/final_selection.txt"
+OUT = ROOT / "experiments/runs/final_eval"
+SELECTION = ROOT / "experiments/runs/final_selection.txt"
 CODE = ["scripts/final_eval.py", "scripts/run_ladder.sh", "scripts/m1_paper_logits.py",
-        "artfae_balance/train.py", "artfae_balance/model.py", "artfae_balance/heads.py",
-        "artfae_balance/losses.py", "artfae_balance/data.py", "artfae_balance/evaluate.py",
-        "artfae_balance/extract_features.py", "src/artfae/models/network.py",
+        "src/artfae_balance/train.py", "src/artfae_balance/model.py", "src/artfae_balance/heads.py",
+        "src/artfae_balance/losses.py", "src/artfae_balance/data.py", "src/artfae_balance/evaluate.py",
+        "src/artfae_balance/extract_features.py", "src/artfae/models/network.py",
         "src/artfae/evaluation/metrics.py", "src/artfae/features/aesthetic.py"]
 I_ANGER, I_FEAR = EMOTIONS.index("anger"), EMOTIONS.index("fear")
 
@@ -48,7 +48,7 @@ def code_hashes():
 
 
 def run_dir(name, seed):
-    return ROOT / "runs" / f"{RUNS[name]}_s{seed}"
+    return ROOT / "experiments/runs" / f"{RUNS[name]}_s{seed}"
 
 
 def fit_temperature(logits, y_soft):
@@ -192,7 +192,7 @@ def test():
     _, y_test, present, uniq = load_targets(test_csv)
 
     rows, probs, reports = [], {}, {}
-    entries = [("R0", None, ROOT / "runs/m1_paper")] + [(n, s, run_dir(n, s)) for n in RUNS for s in SEEDS]
+    entries = [("R0", None, ROOT / "experiments/runs/m1_paper")] + [(n, s, run_dir(n, s)) for n in RUNS for s in SEEDS]
     for name, seed, d in entries:
         tag = name if seed is None else f"{name}_s{seed}"
         if seed is None:
