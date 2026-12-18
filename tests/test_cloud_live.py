@@ -193,8 +193,8 @@ def test_uploads_never_touch_disk_or_logs():
 
 def test_peak_memory_three_uploads_under_2gb(tmp_path):
     """A fresh process: page, then 3 different uploads in a row (engine loaded on the first) with the Cloud index
-    loaded; peak RSS < 2.0 GB with the CPU torch wheel Cloud installs (1790-1815 MB measured 2026-12-09; 1710-1765
-    without the index). A CUDA torch build (artfae_demo/.venv) maps about 250 MB more of CUDA libraries, so there
+    loaded; peak RSS < 2.0 GB with the CPU torch wheel Cloud installs (1923-1944 MB with the 117,712-work index,
+    2026-12-18; 1790-1815 MB with the 49k index, 2026-12-09; 1710-1765 without an index). A CUDA torch build (artfae_demo/.venv) maps about 250 MB more of CUDA libraries, so there
     only Cloud's own limit is checked."""
     uploads = [(f"m{i}.jpg", upload_bytes("JPEG", i), "image/jpeg") for i in (5, 6, 7)]
     code = AUDIT.format(app=str(APP), entry=str(ROOT / "streamlit_cloud" / "streamlit_app.py"))
@@ -205,7 +205,7 @@ def test_peak_memory_three_uploads_under_2gb(tmp_path):
     out = run_script(code, payload=(upload_bytes("JPEG", 8), uploads),
                      env_extra={"ICON_INDEX": "hub", "ICON_INDEX_PATH": str(copy)})
     assert out.returncode == 0, out.stderr[-4000:]
-    assert "artwork index: 49,011 artworks" in out.stderr, out.stderr[-2000:]
+    assert "artwork index: 117,712 artworks" in out.stderr, out.stderr[-2000:]
     peak = float(next(l for l in out.stdout.splitlines() if l.startswith("PEAK_MB")).split()[1])
     import torch
     from test_cloud_assets import CLOUD_MEMORY_LIMIT_MIB

@@ -295,17 +295,21 @@ works of the extended index that are not in the 49k index, queried against the 4
 It does not fire for the three Manievich images the 49k index misses, nor for the charcoal self-portrait; the one
 wrong 1.12.0 guess on a centre crop of Manievich's Autumn Day (Nicholas Roerich, 3 of 5 at 0.81) no longer fires.
 
-**On Streamlit Cloud.** In `cloud_live` the app downloads a compact copy of the index at startup from the public
+**On Streamlit Cloud.** In `cloud_live` the app downloads the index at startup from the public
 Hugging Face dataset [`nawazishpatana/artfae-wikiart-index`](https://huggingface.co/datasets/nawazishpatana/artfae-wikiart-index):
-`wikiart_index_cloud.npz`, 71,176,230 bytes, the same 49,011 float16 embeddings plus title, artist, year, style and
-WikiArt URL (no images). It is pinned in `app/iconography.py` (`CLOUD_INDEX`) by dataset revision **and** SHA-256
-(`73f549ea…ef7f`); a file that does not match is refused, and the app then behaves as without an index. The download
+since 1.13.0 `wikiart_index_full.npz`, 170,992,952 bytes, the extended index itself (117,712 float16 embeddings:
+80,031 ArtEmis + 37,681 WikiArt-only works, with title, artist, year, style, WikiArt URL, source and the ArtEmis
+votes; no images), byte-identical to `app/assets/wikiart_index.npz`. Before 1.13.0 Cloud used
+`wikiart_index_cloud.npz` (71,176,230 bytes, the 49,011 ArtEmis works, revision `b2864661…`), which stays in the
+dataset. The file is pinned in `app/iconography.py` (`CLOUD_INDEX`) by dataset revision (`f49fc903…`) **and** SHA-256
+(`cac82fdb…3ac2`); a file that does not match is refused, and the app then behaves as without an index. The download
 and load run in a background thread, so the page is not blocked; an upload waits for it (at most 180 s). An identified
 upload then gets the same card and Level 2 sources as a gallery example; for an unidentified one the 3 most similar
 WikiArt works, with their similarity and links, are listed under "How this was found" as "Visually similar works
 (not this artwork)" (1.10.0): they are never looked up, cited or called sources. Peak RSS of `cloud_live` with the index, three uploads in a
-row: 1790-1815 MB with the CPU torch wheel Cloud installs (1710-1765 MB without the index; Cloud's limit is about
-2.7 GB; `tests/test_cloud_live.py` checks < 2000 MB). `gallery` mode (no torch) loads no index.
+row: 1923-1944 MB with the CPU torch wheel Cloud installs and the 117,712-work index (1790-1815 MB with the 49k index,
+1710-1765 MB without one; Cloud's limit is about 2.7 GB; `tests/test_cloud_live.py` checks < 2000 MB, so a much
+larger index would need that limit revisited). `gallery` mode (no torch) loads no index.
 
 Which index the app uses is set by `ICON_INDEX` (environment variable or Streamlit secret): `auto` (default: the
 local file in `full` mode, falling back to Hugging Face; Hugging Face in `cloud_live`), `local`, `hub` (with
@@ -314,7 +318,7 @@ unless a test sets it. To rebuild the Cloud file from the local index (byte-iden
 timestamps) and check it against the pin:
 
 ```bash
-/workspace/.venv/bin/python scripts/build_cloud_index.py          # writes app/assets/wikiart_index_cloud.npz (gitignored)
+/workspace/.venv/bin/python scripts/build_cloud_index.py          # writes app/assets/wikiart_index_full.npz (gitignored)
 /workspace/.venv/bin/python scripts/build_cloud_index.py --check  # rebuild == pinned SHA-256?
 ```
 

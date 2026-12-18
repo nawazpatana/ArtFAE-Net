@@ -17,7 +17,7 @@ mkdir -p "$STAGE"/{app,src/artfae_balance,src/artfae/features,src/artfae/models,
 cp app/{streamlit_app.py,inference.py,core.py,gallery.py,visual.py,iconography.py,guided.py,interpretation.py,precompute_gallery.py,precompute_visual.py,build_aesthetic_percentiles.py,build_text_embeddings.py,build_iconclass_subjects.py,verify_cloud_live.py,i18n.py,ui.py,README.md,requirements.txt,build_assets.py,package.sh} "$STAGE/app/"
 cp -r app/assets "$STAGE/app/"
 rm -f "$STAGE/app/assets/wikiart_index.npz"  # gitignored, built locally (scripts/build_wikiart_index.py)
-rm -f "$STAGE/app/assets/wikiart_index_cloud.npz"  # gitignored; the published copy is on Hugging Face (scripts/build_cloud_index.py)
+rm -f "$STAGE/app/assets/wikiart_index_cloud.npz" "$STAGE/app/assets/wikiart_index_full.npz"  # gitignored; the published copy is on Hugging Face (scripts/build_cloud_index.py)
 rm -f "$STAGE/app/assets/wikiart_index.artemis49k.npz"  # gitignored; 49k backup kept by scripts/build_wikiart_full_index.py
 cp -r app/.streamlit "$STAGE/app/"
 cp app/.streamlit/config.toml "$STAGE/.streamlit/"

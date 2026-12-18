@@ -186,7 +186,7 @@ def icon_index_job(app_mode: str, mode: str):  # the arguments are the cache key
 def icon_index(app_mode: str):
     """The artwork index, or None: then every upload is "not recognised". Full mode: app/assets/wikiart_index.npz
     (built locally) when present; cloud_live (Streamlit Cloud), or full mode without it: the compact Cloud index
-    from the Hugging Face dataset pinned in icon.CLOUD_INDEX (~71 MB file, ~82 MB in memory: float16 embeddings and
+    from the Hugging Face dataset pinned in icon.CLOUD_INDEX (~171 MB file, ~190 MB in memory: float16 embeddings and
     the metadata as one byte string). Gallery examples are known by their artwork ID and need no index."""
     job = icon_index_job(app_mode, ICON_INDEX)
     if job is None:

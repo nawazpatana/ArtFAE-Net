@@ -4,8 +4,8 @@ upload gets the same summary card and sources as the gallery example; an unident
 
   pytest tests/test_cloud_index.py -v
 The app tests need torch, the cached CLIP checkpoint and a copy of the published index (the Hugging Face cache, or
-app/assets/wikiart_index_cloud.npz built locally); they are skipped otherwise. test_published_file_matches_the_pin
-downloads the file once (71 MB) when it is not cached.
+app/assets/wikiart_index.npz, which is the same file); they are skipped otherwise. test_published_file_matches_the_pin
+downloads the file once (171 MB) when it is not cached.
 """
 import hashlib
 import io
@@ -28,7 +28,7 @@ import ui  # noqa: E402
 
 EXAMPLES = core.load_examples()
 CLIP = "openai/clip-vit-large-patch14-336@ce19dc912ca5cd21c8a653c79e251e808ccabcd1"
-LOCAL_BUILD = core.ASSETS / "wikiart_index_cloud.npz"
+LOCAL_BUILD = icon.INDEX_FILE  # the published file is this local index, byte for byte
 
 
 def published_copy(tmp_dir: Path | None = None) -> Path | None:
@@ -98,7 +98,7 @@ def test_fetch_checks_the_pinned_sha256(tmp_path, caplog):
 
 def test_the_download_is_pinned_to_a_commit_and_a_sha256():
     spec = icon.CLOUD_INDEX
-    assert spec["repo"] == "nawazishpatana/artfae-wikiart-index" and spec["file"] == "wikiart_index_cloud.npz"
+    assert spec["repo"] == "nawazishpatana/artfae-wikiart-index" and spec["file"] == "wikiart_index_full.npz"
     assert re.fullmatch(r"[0-9a-f]{40}", spec["revision"]) and re.fullmatch(r"[0-9a-f]{64}", spec["sha256"])
 
 
@@ -127,7 +127,7 @@ def test_a_rebuild_from_the_local_index_gives_the_published_bytes():
     sys.path.insert(0, str(ROOT / "scripts"))
     import build_cloud_index
     data = build_cloud_index.build()
-    assert hashlib.sha256(data).hexdigest() == icon.CLOUD_INDEX["sha256"] and len(data) < 80_000_000
+    assert hashlib.sha256(data).hexdigest() == icon.CLOUD_INDEX["sha256"] and len(data) < 180_000_000
 
 
 def test_published_file_matches_the_pin():
@@ -142,9 +142,11 @@ def test_published_file_matches_the_pin():
             pytest.skip(f"the hub is not reachable: {type(e).__name__}")
     assert icon.file_sha256(path) == icon.CLOUD_INDEX["sha256"]
     idx = icon.load_index(path, clip=CLIP)
-    assert len(idx) == 49_011 and idx.embeddings.shape == (49_011, 768) and idx.fields == icon.CLOUD_FIELDS
-    rows = [idx.row(i) for i in (0, 24_000, 49_010)]
+    assert len(idx) == 117_712 and idx.embeddings.shape == (117_712, 768) and idx.fields == icon.FULL_FIELDS
+    rows = [idx.row(i) for i in (0, 58_000, 117_711)]
     assert all(r["url"].startswith("https://www.wikiart.org/en/") and r["title"] and r["artist"] for r in rows)
+    sources = [idx.row(i)["source"] for i in range(len(idx))]
+    assert sources.count("artemis") == 80_031 and sources.count("wikiart") == 37_681
     n = np.linalg.norm(idx.embeddings[:2000].astype(np.float32), axis=1)
     assert np.allclose(n, 1, atol=2e-3)  # L2-normalised
     ids = {e["artwork_id"] for e in EXAMPLES}

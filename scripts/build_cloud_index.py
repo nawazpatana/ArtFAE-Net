@@ -3,7 +3,7 @@ scripts/build_wikiart_full_index.py, its fields are kept as they are): the L2-no
 of app/assets/wikiart_index.npz (float16, no images) plus, per artwork, its ArtEmis ID, artist, title, year,
 style and WikiArt URL.
 
-    /workspace/.venv/bin/python scripts/build_cloud_index.py            # -> app/assets/wikiart_index_cloud.npz
+    /workspace/.venv/bin/python scripts/build_cloud_index.py            # -> app/assets/wikiart_index_full.npz
     /workspace/.venv/bin/python scripts/build_cloud_index.py --check    # rebuild in memory, compare with the pin
 
 The output is gitignored. It is published in the public Hugging Face dataset named in iconography.CLOUD_INDEX and
@@ -24,12 +24,13 @@ sys.path[:0] = [str(ROOT / "app")]
 import core  # noqa: E402  (torch-free)
 import iconography as icon  # noqa: E402
 
-OUT = core.ASSETS / "wikiart_index_cloud.npz"
+OUT = core.ASSETS / icon.CLOUD_INDEX["file"]
 
 
 def default_src() -> Path:
-    """The published Cloud copy is built from the 49,011-work index: its backup once the extended index replaced it."""
-    return icon.INDEX_49K_FILE if icon.INDEX_49K_FILE.exists() else icon.INDEX_FILE
+    """The published Cloud copy is the extended index (since 1.13.0; before, the 49,011-work index, now
+    icon.INDEX_49K_FILE: pass --src to rebuild that one)."""
+    return icon.INDEX_FILE
 
 
 def build(src=None) -> bytes:
@@ -51,7 +52,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", type=Path, default=OUT)
     ap.add_argument("--check", action="store_true", help="compare a rebuild with iconography.CLOUD_INDEX['sha256']")
-    ap.add_argument("--src", type=Path, default=None, help="index to copy (default: the 49k file, see default_src)")
+    ap.add_argument("--src", type=Path, default=None, help="index to copy (default: app/assets/wikiart_index.npz)")
     a = ap.parse_args()
     data = build(a.src)
     sha = hashlib.sha256(data).hexdigest()

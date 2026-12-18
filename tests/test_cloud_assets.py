@@ -26,11 +26,14 @@ sys.path.insert(0, str(APP))
 
 # files under app/assets that Cloud never needs: relative path -> why
 LOCAL_ONLY = {
-    "app/assets/wikiart_index.npz": "artwork index (~72 MB): loaded in full mode only, built locally, gitignored",
+    "app/assets/wikiart_index.npz": "the extended artwork index (~171 MB): built locally, gitignored; Cloud "
+                                    "downloads the same bytes from the dataset pinned in iconography.CLOUD_INDEX",
     "app/assets/wikiart_index.artemis49k.npz": "the 49k index kept when scripts/build_wikiart_full_index.py "
-                                               "replaced it (the published Cloud copy is built from it)",
-    "app/assets/wikiart_index_cloud.npz": "the Cloud index built locally (scripts/build_cloud_index.py); Cloud "
+                                               "replaced it",
+    "app/assets/wikiart_index_full.npz": "the Cloud index built locally (scripts/build_cloud_index.py); Cloud "
                                           "downloads it from the Hugging Face dataset pinned in iconography.CLOUD_INDEX",
+    "app/assets/wikiart_index_cloud.npz": "the 49k Cloud index Cloud used until 1.13.0 (scripts/build_cloud_index.py "
+                                           "--src app/assets/wikiart_index.artemis49k.npz)",
 }
 # read by Streamlit when present, but must never be in git: Cloud takes secrets from the app's settings page
 NEVER_TRACKED = {"app/.streamlit/secrets.toml"}
@@ -235,6 +238,6 @@ def test_live_mode_opens_only_tracked_files_and_fits_in_cloud_memory(tmp_path):
     assert {f"app/assets/models/{m}/s{s}/best.pt" for m in ("r1", "r3") for s in range(42, 47)} <= opened
     assert "app/assets/text_embeddings.npz" in opened
     assert sorted(p for p in opened if p not in files) == [], "opened in live mode but not in git"
-    assert out["index"] == 49_011 and out["recognised"]  # the Cloud index is loaded and identifies the example
+    assert out["index"] == 117_712 and out["recognised"]  # the Cloud index is loaded and identifies the example
     print(f"live mode peak RSS with the Cloud index: {out['peak_rss_mib']:.0f} MiB (limit {CLOUD_MEMORY_LIMIT_MIB:.0f})")
     assert out["peak_rss_mib"] < CLOUD_MEMORY_LIMIT_MIB, out["peak_rss_mib"]
