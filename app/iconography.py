@@ -124,8 +124,8 @@ IMAGE_MAX_PX = 1024        # the image sent is downscaled to fit this square (fe
 MAX_RETRIES = 1            # the SDK's own retries (429, 5xx, 529 overloaded, connection), with backoff
 CANDIDATE_MIN = 0.80       # no confirmed match: index works at least this similar are candidates for the AI model
 ARTIST_TOP = 5             # no confirmed match: if ARTIST_SHARED of the ARTIST_TOP most similar distinct works (each >=
-ARTIST_SHARED = 3          # ARTIST_MIN) are by one artist, the page says "Probably by <artist> (not verified)"
-ARTIST_MIN = 0.80
+ARTIST_SHARED = 4          # ARTIST_MIN) are by one artist, the page says "Probably by <artist> (not verified)"
+ARTIST_MIN = 0.85
 ID_MAX_TOKENS = 300        # the identification answer (JSON) is short
 ID_VERSION = "2026-12-18.3"  # bump when ID_SYSTEM, ID_TASK or ID_SCHEMA change: cached identifications are not reused
 PROMPT_VERSION = "2026-12-18.2"  # bump when SYSTEM, the task texts or parsing change: old cached answers are not reused

@@ -275,18 +275,25 @@ Six Manievich uploads (the WikiArt full-size images; best score, identified at �
 | Untitled (1925) | 1.000 yes | 1.000 yes | 1.000 yes |
 | Portrait of the Artist's Wife (1929) | 1.000 yes | 1.000 yes | 1.000 yes |
 
-**Artist fallback (1.12.0).** When an upload is not identified but at least 3 of its 5 most similar distinct works,
-each with similarity ≥ 0.80, are by one artist (by WikiArt artist ID; `icon.artist_guess`, constants `ARTIST_TOP`,
-`ARTIST_SHARED`, `ARTIST_MIN`), the card says "Probably by <artist> (not verified)" (badge "Artist guess, not
-verified"; zh-TW 「可能是 <artist> 的作品（未經核實）」). Level 2 says it is a guess about the artist only and lists
-the artist's Wikipedia article (zh-TW article in Chinese when there is one) and Wikidata item, found by WikiArt artist
-ID (P6002; only the artist ID is sent, `icon.artist_page`); if Wikidata does not answer, the WikiArt artist page.
-"How this was found" lists the artist's works among the 5 with their scores; the download record says the same.
-Otherwise the page still says "Not identified". Measured on 5,000 works of the extended index that are not in the 49k
-index, queried against the 49k index (seed 0): the rule fires for 20.6 % of the unidentified uploads and names the
-right artist in 72.2 % of those (729/1,010). Stricter settings: 3 of 5 at ≥ 0.85, 9.2 % / 85.4 %; 4 of 5 at ≥ 0.80,
-13.0 % / 86.1 %; 4 of 5 at ≥ 0.85, 6.8 % / 92.8 %. It does not fire for the three Manievich images the 49k index
-misses, nor for the charcoal self-portrait (fewer than 3 Manievich works at ≥ 0.80 among the top 5).
+**Artist fallback (1.12.0; 1.12.1: 4 of 5 at ≥ 0.85).** When an upload is not identified but at least 4 of its 5
+most similar distinct works, each with similarity ≥ 0.85, are by one artist (by WikiArt artist ID;
+`icon.artist_guess`, constants `ARTIST_TOP` = 5, `ARTIST_SHARED` = 4, `ARTIST_MIN` = 0.85), the card says "Probably
+by <artist> (not verified)" (badge "Artist guess, not verified"; zh-TW 「可能是 <artist> 的作品（未經核實）」). Level 2
+says it is a guess about the artist only and lists the artist's Wikipedia article (zh-TW article in Chinese when there
+is one) and Wikidata item, found by WikiArt artist ID (P6002; only the artist ID is sent, `icon.artist_page`); if
+Wikidata does not answer, the WikiArt artist page. "How this was found" lists the artist's works among the 5 with
+their scores; the download record says the same. Otherwise the page still says "Not identified". Measured on 5,000
+works of the extended index that are not in the 49k index, queried against the 49k index (seed 0):
+
+| rule | fires for (of unidentified) | right artist |
+| --- | ---: | ---: |
+| 3 of 5 at ≥ 0.80 (1.12.0) | 20.6 % | 72.2 % (729/1,010) |
+| 3 of 5 at ≥ 0.85 | 9.2 % | 85.4 % |
+| 4 of 5 at ≥ 0.80 | 13.0 % | 86.1 % |
+| **4 of 5 at ≥ 0.85 (1.12.1)** | **6.8 %** | **92.8 % (309/333)** |
+
+It does not fire for the three Manievich images the 49k index misses, nor for the charcoal self-portrait; the one
+wrong 1.12.0 guess on a centre crop of Manievich's Autumn Day (Nicholas Roerich, 3 of 5 at 0.81) no longer fires.
 
 **On Streamlit Cloud.** In `cloud_live` the app downloads a compact copy of the index at startup from the public
 Hugging Face dataset [`nawazishpatana/artfae-wikiart-index`](https://huggingface.co/datasets/nawazishpatana/artfae-wikiart-index):
