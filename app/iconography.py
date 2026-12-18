@@ -66,6 +66,7 @@ import i18n
 LOG = logging.getLogger("artfae.iconography")  # model errors: status, error type and request ID, never keys or prompts
 _LAST_ERROR = threading.local()  # per session thread: the last model error's status (e.g. "HTTP 404 NOT_FOUND")
 INDEX_FILE = core.ASSETS / "wikiart_index.npz"
+INDEX_49K_FILE = core.ASSETS / "wikiart_index.artemis49k.npz"  # the 49,011-work file the published Cloud copy is from
 # Provisional. Calibrated on the index (scripts/build_wikiart_index.py --calibrate) and on perturbed copies of the 12
 # gallery examples; see app/README.md, "Artwork identification".
 DEFAULT_THRESHOLD = 0.95
@@ -124,7 +125,7 @@ MAX_RETRIES = 1            # the SDK's own retries (429, 5xx, 529 overloaded, co
 CANDIDATE_MIN = 0.80       # no confirmed match: index works at least this similar are candidates for the AI model
 ID_MAX_TOKENS = 300        # the identification answer (JSON) is short
 ID_VERSION = "2026-12-18.3"  # bump when ID_SYSTEM, ID_TASK or ID_SCHEMA change: cached identifications are not reused
-PROMPT_VERSION = "2026-12-18.1"  # bump when SYSTEM, the task texts or parsing change: old cached answers are not reused
+PROMPT_VERSION = "2026-12-18.2"  # bump when SYSTEM, the task texts or parsing change: old cached answers are not reused
 ANSWER_CACHE_MAX = 256           # model answers kept in memory (this process only; never written to disk)
 SOURCE_CACHE_MAX = 256           # complete source lookups kept in memory, per artwork (same rules as the answers)
 LLM_TIMEOUT = 180          # seconds for one model request
@@ -133,7 +134,7 @@ WIKIDATA_TIMEOUT = 20      # the SPARQL endpoint often needs 5-10 s for the firs
 WIKIDATA_RETRY_WAIT = 1.0  # seconds before the one retry of a failed Wikidata query
 YEAR_TOLERANCE = 5         # a title shared by several of the artist's works: the work whose inception year is nearest
 #                            to the slug's year, if within this many years and unique
-USER_AGENT = "ArtFAE-Net-demo/1.10 (research prototype; iconological reading)"
+USER_AGENT = "ArtFAE-Net-demo/1.11 (research prototype; iconological reading)"
 WIKIDATA_SPARQL = "https://query.wikidata.org/sparql"
 WIKIDATA_API = "https://www.wikidata.org/w/api.php"  # wbsearchentities: an AI-identified work by its title
 VISION_URL = "https://vision.googleapis.com/v1/images:annotate"  # Google Cloud Vision, WEB_DETECTION (reverse search)
@@ -158,6 +159,9 @@ L2, L3 = "@@LEVEL2@@", "@@LEVEL3@@"  # section markers the model writes; never s
 # ---------------------------------------------------------------- 1. identify
 META_FIELDS = ("artwork_id", "artist", "title", "year", "style")
 CLOUD_FIELDS = META_FIELDS + ("url",)  # the Cloud index also carries each work's WikiArt URL
+# the extended index (scripts/build_wikiart_full_index.py): whether the work is in ArtEmis ("artemis", with the
+# annotators' votes) or WikiArt only ("wikiart", no votes), and the ArtEmis votes' top emotion, its share and count
+FULL_FIELDS = CLOUD_FIELDS + ("source", "viewer_top", "viewer_share", "n_votes")
 
 
 @dataclass
@@ -270,7 +274,7 @@ def index_for(app_mode: str, mode: str, clip: str | None = None) -> Index | None
     if app_mode == "gallery" or mode == "off":
         return None
     if mode == "local" or (mode == "auto" and app_mode == "full" and INDEX_FILE.exists()):
-        return load_index(clip=clip)
+        return load_index(INDEX_FILE, clip=clip)  # the module's current INDEX_FILE, not the default bound at import
     return fetch_cloud_index(clip, path=os.environ.get("ICON_INDEX_PATH") or None)
 
 
@@ -958,7 +962,9 @@ ID_NOTE = {  # build_prompt, for a work the AI model identified from the image (
                  "confirms it. Say so at the start of Level 2, and state no fact that the documents do not give.",
 }
 
-LANG_NOTE = {"en": "Write in English.", "zh": "Write in Traditional Chinese as used in Taiwan (繁體中文)."}
+LANG_NOTE = {"en": "Write in English.",
+             "zh": "Write in Traditional Chinese as used in Taiwan (繁體中文). Cite only with [1], [2] after the "
+                   "sentence; never name a document by its number in the text (not 文件1, 文件[1], 來源2 or 第1份文件)."}
 
 
 @dataclass
@@ -1060,8 +1066,37 @@ def parse_cited(text: str, n_docs: int) -> list:
     return out
 
 
+# "文件1將此作品標示為自畫像" / "根據文件[2]，…": a document named by its number inside a Chinese sentence (the model
+# should only cite [n] after the sentence). The number becomes that sentence's citation and the word stays as the
+# subject ("文件將此作品標示為自畫像。[1]"), so the page shows only the small number, never "文件1".
+_INLINE_REF = re.compile(r"(文件|來源|文獻|資料|文檔)\s*(?:第\s*)?(?:\[\s*)?(\d+(?:\s*(?:[,，、]|及|和|與)\s*\d+)*)"
+                         r"(?:\s*\])?(?:\s*(?:號|份|中|裡|內))?")
+_ZH_SENTENCE = re.compile(r"[^。！？\n]*(?:[。！？]+|\n|$)")
+
+
+def inline_refs_to_citations(text: str) -> str:
+    out = []
+    for sent in _ZH_SENTENCE.findall(text):
+        if not sent:
+            continue
+        nums: list = []
+
+        def take(m):
+            nums.extend(int(n) for n in re.findall(r"\d+", m.group(2)))
+            return m.group(1)
+        body = _INLINE_REF.sub(take, sent)
+        if nums:
+            have = {int(n) for g in re.findall(r"\[([\d,\s，、-]+)\]", body) for n in re.findall(r"\d+", g)}
+            add = [n for n in dict.fromkeys(nums) if n not in have]
+            if add:
+                m = re.search(r"((?:\s*\[[^\]]*\])*)([。！？]*\s*)$", body)
+                body = body[:m.start()].rstrip() + m.group(1) + "".join(f"[{n}]" for n in add) + m.group(2)
+        out.append(body)
+    return "".join(out)
+
+
 def split_levels(text: str, n_docs: int) -> tuple[list, list]:
-    t = text.replace("**", "")
+    t = inline_refs_to_citations(text.replace("**", ""))
     if L3 in t:
         a, b = t.split(L3, 1)
     else:

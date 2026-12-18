@@ -361,7 +361,8 @@ def wikiart_page(example, ident) -> str:
 def similar_works_html(ident) -> str:
     """An unidentified upload: the index's most similar WikiArt works, each with its similarity and WikiArt link,
     under "Visually similar works (not this artwork)": never called or cited as sources."""
-    near = ident.get("neighbours") or []
+    this = (ident.get("artwork") or {}).get("artwork_id") if ident.get("recognised") else None
+    near = [n for n in ident.get("neighbours") or [] if not this or n.get("artwork_id") != this]  # never itself
     if not near:
         return ""
     items = "".join(
@@ -835,11 +836,27 @@ def card_html(r, compact=False):
                           dispersed=dispersed, compact=compact, colon=tr("colon"))
 
 
-def viewers_vs_model_html(r, example):
-    """Under the result card, gallery examples only: the ArtEmis viewers' top choice (as on the gallery card) next
-    to the model's top prediction."""
-    vt, top = example["annotator_top"], r["top"]
-    text = tr("viewers_vs_model", viewers=emo(vt), vpct=f'{example["annotators"][vt] * 100:.0f}%',
+def viewer_votes(example, ident) -> tuple | None:
+    """(top emotion, its share) of the ArtEmis annotators' votes: a gallery example's, or those the extended index
+    stores for an upload it identified as an ArtEmis work. None for WikiArt-only works (no votes), AI or link
+    identifications (not an image match) and indexes without votes."""
+    if example:
+        vt = example["annotator_top"]
+        return vt, float(example["annotators"][vt])
+    a = ident.get("artwork") if ident.get("recognised") and not ident.get("via") else None
+    if not a or a.get("source") != "artemis" or a.get("viewer_top") not in EMOS:
+        return None
+    try:
+        return a["viewer_top"], float(a["viewer_share"])
+    except (TypeError, ValueError, KeyError):
+        return None
+
+
+def viewers_vs_model_html(r, votes) -> str:
+    """Under the result card: the ArtEmis viewers' top choice (as on the gallery card) next to the model's top
+    prediction. votes: viewer_votes()."""
+    (vt, share), top = votes, r["top"]
+    text = tr("viewers_vs_model", viewers=emo(vt), vpct=f"{share * 100:.0f}%",
               model=emo(top), mpct=f'{float(r["probs"].max()) * 100:.1f}%')
     return f'<div class="af-vsline">{ui.esc(text)}</div>'
 
@@ -898,8 +915,11 @@ def results(data, img, r, example):
                     st.markdown(ui.framed_artwork(artwork_uri(data), tr("alt_upload")), unsafe_allow_html=True)
         with right:  # the card and the full distribution, next to the artwork and above everything else
             st.markdown(card_html(r), unsafe_allow_html=True)
-            if example:  # the gallery card shows the viewers' choice: name both, so the two numbers don't clash
-                st.markdown(viewers_vs_model_html(r, example), unsafe_allow_html=True)
+            # the viewers' choice (gallery card; an upload matched to an ArtEmis work): name both, so the numbers
+            # don't clash. WikiArt-only works have no votes, so no line.
+            votes = viewer_votes(example, identify(data, r, example) if not example else {})
+            if votes:
+                st.markdown(viewers_vs_model_html(r, votes), unsafe_allow_html=True)
             st.markdown(settings_html(r), unsafe_allow_html=True)
             st.markdown(f'<div class="af-section" style="margin-top:.4rem">{ui.esc(tr("distribution"))}</div>',
                         unsafe_allow_html=True)
@@ -1226,8 +1246,10 @@ def identification_html(ident, example, wikidata_down: bool = False) -> str:
     if ident["recognised"]:
         a = ident["artwork"]
         score, t, m = f'{ident["score"]:.3f}', f"{ICON_THRESHOLD:.2f}", f"{ICON_MARGIN:.2f}"
+        n = f"{len(icon_index(APP_MODE) or ()):,}"
         return (f'<p style="margin:0"><b>{ui.esc(tr("icon_match", who=who_of(a), score=score))}</b></p>'
-                f'<p class="af-muted" style="margin:.2rem 0 0 0">{ui.esc(tr("icon_match_x", t=t, m=m))}</p>' + nxt_html)
+                f'<p class="af-muted" style="margin:.2rem 0 0 0">{ui.esc(tr("icon_match_x", t=t, m=m, n=n))}</p>'
+                + nxt_html + artemis_note(a))
     if ident.get("reason") == "margin":  # close enough, but another artwork is almost as close
         return (f'<p class="af-muted" style="margin:.2rem 0 0 0">'
                 f'{ui.esc(tr("icon_not_recognised_margin", score=f"{ident['score']:.3f}", m=f"{ICON_MARGIN:.2f}"))}</p>'
@@ -1236,6 +1258,15 @@ def identification_html(ident, example, wikidata_down: bool = False) -> str:
         return f'<p class="af-muted" style="margin:.2rem 0 0 0">{ui.esc(tr("icon_no_index"))}</p>'
     return (f'<p class="af-muted" style="margin:.2rem 0 0 0">{ui.esc(tr("icon_not_recognised_x", t=f"{ICON_THRESHOLD:.2f}"))}</p>'
             f'<p class="af-muted" style="margin:.2rem 0 0 0">{ui.esc(tr("icon_not_recognised_tip"))}</p>')
+
+
+def artemis_note(a: dict) -> str:
+    """Extended index only: whether the matched work is in ArtEmis (with viewer votes) or on WikiArt only."""
+    if a.get("source") == "artemis" and a.get("n_votes"):
+        return f'<p class="af-muted" style="margin:.2rem 0 0 0">{ui.esc(tr("icon_in_artemis", n=a["n_votes"]))}</p>'
+    if a.get("source") == "wikiart":
+        return f'<p class="af-muted" style="margin:.2rem 0 0 0">{ui.esc(tr("icon_wikiart_only"))}</p>'
+    return ""
 
 
 def badge_kind(example, ident) -> str:

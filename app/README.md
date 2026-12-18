@@ -222,6 +222,36 @@ instead of 52 of 72), and no exact copy of 3,000 random index entries fails it. 
 ID and need no index. Uploads that are not recognised get a tip to try a straight-on, uncropped image of the whole
 artwork (altered copies score lower; see the table below).
 
+**Extended index (1.11.0, local full mode).** `scripts/build_wikiart_full_index.py` rebuilds
+`app/assets/wikiart_index.npz` (gitignored; the 49k file is kept as `wikiart_index.artemis49k.npz`) with the same
+encoder and file format and more works, built 2026-12-18:
+
+| source | works | images |
+| --- | ---: | --- |
+| the 49k index above (embeddings reused) | 49,011 | as before |
+| the local WikiArt set ArtEmis was built on (`/workspace/wikiart_full/wikiart`, 81,446 files; 1 unreadable) | +32,434 | full size, exact WikiArt URLs |
+| Hugging Face `Artificio/WikiArt` (revision `b9190341`, no licence stated; only embeddings and metadata are kept), works not already taken by artist + title, and not within cosine 0.93 of a taken image (63 dropped) | +36,267 | 256 × 256 |
+| **total** | **117,712** | 80,031 in ArtEmis (with votes), 37,681 WikiArt only |
+
+The file is 170,992,868 bytes (float16 embeddings, about 181 MB in memory with the metadata): too big for the
+repository, so it stays local; for Cloud it would have to be published like the 49k copy below (not done: Cloud still
+uses the pinned 49k file). New fields per work: `url`, `source` (`artemis` / `wikiart`), and for ArtEmis works the
+annotators' `viewer_top` emotion, `viewer_share` and `n_votes` (from `data/raw/artemis/artemis_dataset_release_v0.csv`).
+An upload the index identifies (≥ threshold) as an ArtEmis work gets the "Real viewers chose … · Model predicts …"
+line under the result card; WikiArt-only works, AI or link identifications and the 49k file (no votes stored) do not.
+"How this was found" says which kind of work it is. The build is resumable (4,096-image shards in
+`data/features/wikiart_index_ext/`) and encodes on the GPU in batches; 20 reused embeddings re-encoded from the
+full-size files gave cosine mean 0.995 (min 0.905: the earlier features came from another copy of that image).
+
+Limits, measured: the `Artificio/WikiArt` images are 256 × 256 squares, so the same picture scores a median 0.889
+against its full-size file (300 same-title pairs; 36 % ≥ 0.93). A full-size upload of a WikiArt-only work therefore
+rarely reaches 0.95, but usually reaches the 0.80 candidate tier, where the AI model can confirm it from its title.
+Some of that set's metadata is poor (1,991 "artists" are not names, e.g. "11.7.07"). Scores
+(`scripts/index_match_report.py`): the cropped Creation of Adam photo, 0.841 (Sun and Moon) with the 49k index,
+0.929 with the extended one (Creation of Adam itself, gap 0.088: a candidate the AI confirms, not a match); the
+1924 Manievich charcoal self-portrait, which is on no WikiArt list, 0.770 → 0.788 (Vrubel, Self Portrait): not
+identified.
+
 **On Streamlit Cloud.** In `cloud_live` the app downloads a compact copy of the index at startup from the public
 Hugging Face dataset [`nawazishpatana/artfae-wikiart-index`](https://huggingface.co/datasets/nawazishpatana/artfae-wikiart-index):
 `wikiart_index_cloud.npz`, 71,176,230 bytes, the same 49,011 float16 embeddings plus title, artist, year, style and
@@ -415,7 +445,8 @@ the item's label, creator (P170) and inception (P571), and a page without a crea
 not an artwork. The page is then a cited source of the normal Level 2/3 (with the AI after the opt-in, or the
 sources' sentences without it; no image is sent for the link itself), and the card says "Identified from your link".
 
-**Reverse image search (optional, Google Cloud Vision).** With `GOOGLE_VISION_API_KEY` set (`st.secrets` first, then
+**Reverse image search (optional, Google Cloud Vision; off).** Not used: no extra paid services (decided
+2026-12-18). The code stays and does nothing unless a key is configured; no key is configured. With `GOOGLE_VISION_API_KEY` set (`st.secrets` first, then
 the environment), an image the index did not confirm is first sent, after the same opt-in, to Cloud Vision's
 `images:annotate` with `WEB_DETECTION` (the same JPEG of at most 1024 px; the key goes in the `x-goog-api-key` header,
 never in a URL or the log). The pages that show the image become candidates ahead of the index's near matches, best

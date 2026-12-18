@@ -27,6 +27,8 @@ sys.path.insert(0, str(APP))
 # files under app/assets that Cloud never needs: relative path -> why
 LOCAL_ONLY = {
     "app/assets/wikiart_index.npz": "artwork index (~72 MB): loaded in full mode only, built locally, gitignored",
+    "app/assets/wikiart_index.artemis49k.npz": "the 49k index kept when scripts/build_wikiart_full_index.py "
+                                               "replaced it (the published Cloud copy is built from it)",
     "app/assets/wikiart_index_cloud.npz": "the Cloud index built locally (scripts/build_cloud_index.py); Cloud "
                                           "downloads it from the Hugging Face dataset pinned in iconography.CLOUD_INDEX",
 }
