@@ -5,7 +5,8 @@ run:  streamlit run app/streamlit_app.py                        (full: live infe
       APP_MODE=cloud_live streamlit run app/streamlit_app.py    (Streamlit Cloud: precomputed examples + live
                                                                  CPU inference for uploads, CLIP vision tower only)
 
-APP_MODE comes from the environment, else from Streamlit secrets, else "full". In gallery mode torch,
+APP_MODE comes from the environment, else from Streamlit secrets, else "cloud_live" on Streamlit Community Cloud
+(app/cloud_env.py: also when this file is the deployed main file), else "full". In gallery mode torch,
 transformers and CLIP are never imported and uploads are disabled. In gallery and cloud_live the examples'
 results come from app/assets/precomputed/gallery.json (app/precompute_gallery.py). Uploads (full, cloud_live)
 are decoded in memory (core.load_upload); they are never written to disk, and file names are not logged.
@@ -21,11 +22,15 @@ import logging
 import sys
 from pathlib import Path
 
-import numpy as np
-import streamlit as st
-from PIL import Image
-
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cloud_env  # noqa: E402  (standard library only: first, before anything can import huggingface_hub)
+
+CLOUD_DEFAULT_MODE = cloud_env.apply()  # Streamlit Cloud with this file as main file: cloud_live, no hf_xet
+
+import numpy as np  # noqa: E402
+import streamlit as st  # noqa: E402
+from PIL import Image  # noqa: E402
+
 import core  # noqa: E402  (torch-free; puts the repository's src/ on sys.path)
 import i18n  # noqa: E402
 import ui  # noqa: E402
@@ -34,7 +39,7 @@ import iconography as icon  # noqa: E402  (torch-free: artwork identification, s
 import guided  # noqa: E402  (torch-free: Level 3 answer choices)
 import interpretation as interp  # noqa: E402  (torch-free: "Download my interpretation", PDF / text)
 
-APP_MODE = core.app_mode(st.secrets)
+APP_MODE = core.app_mode(st.secrets, default=CLOUD_DEFAULT_MODE)
 GALLERY = APP_MODE == "gallery"          # examples only, torch-free
 CLOUD_LIVE = APP_MODE == "cloud_live"    # examples precomputed, uploads live on CPU
 PRECOMPUTED = GALLERY or CLOUD_LIVE      # the examples' results come from gallery.json

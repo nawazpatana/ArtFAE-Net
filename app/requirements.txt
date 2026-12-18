@@ -1,15 +1,27 @@
-# ArtFAE-Net demo; versions pinned to the environment the model was evaluated in (Python 3.12)
-streamlit==1.66.1
-torch==2.13.0
+# ArtFAE-Net demo with CPU-only torch: Streamlit Community Cloud (this file sits next to app/streamlit_app.py, so
+# Cloud installs it when that is the app's main file) and local runs without a GPU. With a CUDA GPU use
+# app/requirements-gpu.txt. Same versions as streamlit_cloud/requirements.txt (tests/test_cloud_requirements.py).
+#
+# torch: on Linux x86_64 (Cloud) the CPU wheel by its exact URL, one line per verified Python, so no nvidia-*
+# packages are installed. Not --extra-index-url https://download.pytorch.org/whl/cpu: Cloud installs with uv,
+# which takes every package that index also hosts (numpy, pillow, requests, ...) from it, and fails when the pinned
+# version is not there. On Linux x86_64 with another Python (e.g. 3.14) no torch is installed and the app shows the
+# example gallery only, logging how to redeploy (app/cloud_env.py). Elsewhere (macOS, Windows, Linux ARM) PyPI's torch
+# wheels are CPU builds.
+torch @ https://download.pytorch.org/whl/cpu/torch-2.13.0%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl ; python_version == "3.12" and sys_platform == "linux" and platform_machine == "x86_64"
+torch @ https://download.pytorch.org/whl/cpu/torch-2.13.0%2Bcpu-cp313-cp313-manylinux_2_28_x86_64.whl ; python_version == "3.13" and sys_platform == "linux" and platform_machine == "x86_64"
+torch==2.13.0 ; sys_platform != "linux" or platform_machine != "x86_64"
 transformers==4.57.6
 tokenizers==0.22.2
 safetensors==0.8.0
-pillow==12.2.0
-pillow-heif==1.8.1  # HEIC/HEIF uploads from iPhones (optional: without it the uploader just does not offer HEIC)
+huggingface_hub==0.36.2
+streamlit==1.66.1
 numpy==2.5.1
 pandas==3.0.6
+pillow==12.2.0
+pillow-heif==1.8.1
 plotly==7.1.0
-fpdf2==2.9.0  # "Download my interpretation" as PDF (font: app/assets/fonts); without it the app offers the .txt only
-fonttools==4.69.1  # fpdf2: embeds and subsets the Noto Sans TC font
-requests==2.34.2  # iconography sources (Wikidata, Wikipedia, museums): titles and artists only
-anthropic==2.22.0  # opt-in Level 2/3 analysis with Claude (iconography.py); key ANTHROPIC_API_KEY in st.secrets
+fpdf2==2.9.0
+fonttools==4.69.1
+requests==2.34.2
+anthropic==2.22.0

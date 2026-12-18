@@ -48,15 +48,17 @@ streamlit run app/streamlit_app.py
 The app opens at <http://localhost:8501>. Always start it from the `artfae_demo` folder, so that
 Streamlit finds `.streamlit/config.toml`, which holds the theme.
 
-**Linux laptop without an NVIDIA GPU:** `pip install torch==2.13.0` on Linux downloads the large CUDA
-build. To get the much smaller CPU-only build, install torch first:
+**Which requirements file.** `requirements.txt` installs the CPU-only torch (on Linux x86_64 the CPU wheel from
+download.pytorch.org, for Python 3.12 and 3.13; on macOS and Windows PyPI's torch, which is CPU-only there). It is
+also what Streamlit Cloud installs when the app's main file is `app/streamlit_app.py`. **With an NVIDIA GPU** use
+`requirements-gpu.txt` instead (PyPI's CUDA build of torch 2.13.0, about 2 GB of nvidia packages):
 
 ```bash
-pip install torch==2.13.0 --index-url https://download.pytorch.org/whl/cpu
-pip install -r requirements.txt
+pip install -r requirements-gpu.txt
 ```
 
-On macOS and Windows, the default torch wheel already works without a GPU.
+On Linux x86_64 with a Python other than 3.12 or 3.13, `requirements.txt` installs no torch; the app then runs only
+with `APP_MODE=gallery`.
 
 ## First run
 
@@ -73,12 +75,13 @@ On macOS and Windows, the default torch wheel already works without a GPU.
 
 ## App modes (`APP_MODE`)
 
-`APP_MODE` is read from the environment, then from Streamlit secrets; the default is `full`.
+`APP_MODE` is read from the environment, then from Streamlit secrets; the default is `full`, and `cloud_live` on
+Streamlit Community Cloud (`app/cloud_env.py`, below).
 
 | mode | examples | uploads | needs |
 |---|---|---|---|
-| `full` (default) | live | live, full CLIP (GPU if available) | `requirements.txt`, weights |
-| `cloud_live` (Streamlit Cloud) | precomputed | live on the CPU, CLIP **vision tower only** | `streamlit_cloud/requirements.txt` (CPU-only torch), weights |
+| `full` (default) | live | live, full CLIP (GPU if available) | `requirements-gpu.txt` (or `requirements.txt` on the CPU), weights |
+| `cloud_live` (Streamlit Cloud) | precomputed | live on the CPU, CLIP **vision tower only** | `streamlit_cloud/requirements.txt` or `requirements.txt` (CPU-only torch), weights |
 | `gallery` | precomputed | disabled | streamlit, numpy, pandas, pillow, plotly (no torch) |
 
 - **Precomputed examples** (`assets/precomputed/gallery.json`, built and verified against live inference by
@@ -90,6 +93,13 @@ On macOS and Windows, the default torch wheel already works without a GPU.
   (`app/verify_cloud_live.py`, 20 validation images). Peak memory is about 1.7 GB.
 - Streamlit Community Cloud runs `streamlit_cloud/streamlit_app.py` (sets `APP_MODE=cloud_live`) with
   `streamlit_cloud/requirements.txt` (deploy with Python 3.12, chosen under "Advanced settings"; 3.13 also works, 3.14 runs the gallery only); `APP_MODE=gallery` in the environment switches it to the torch-free version.
+- **Deployed with main file `app/streamlit_app.py` instead** (1.13.2): Cloud then installs `app/requirements.txt`
+  (the dependency file next to the main file; CPU-only torch, no nvidia packages; it may log that the repository
+  also has a `pyproject.toml`, which it does not use) and sets no `APP_MODE`. `app/cloud_env.py` recognises Cloud
+  (the checkout under `/mount/src/`, or host name `streamlit`) before anything imports `huggingface_hub`, and then
+  sets `HF_HUB_DISABLE_XET=1` and makes `cloud_live` the default mode (`gallery` on a Python other than 3.12/3.13,
+  with a line in the log). An `APP_MODE` in the environment or the app's secrets still wins. The server log
+  then shows `artwork index: ... (app_mode=cloud_live ICON_INDEX=auto ...)`.
 
 ```bash
 APP_MODE=cloud_live streamlit run app/streamlit_app.py
@@ -184,7 +194,7 @@ Run the tests with `pip install pytest`, then `pytest tests` (in the bundle, `te
 root:
 
 ```bash
-# the demo app (pytest; artfae_demo/.venv is built from app/requirements.txt and has no scikit-learn)
+# the demo app (pytest; artfae_demo/.venv is built from app/requirements-gpu.txt and has no scikit-learn)
 artfae_demo/.venv/bin/python -m pytest -c pytest-demo.ini
 # the research code (unittest; needs scikit-learn and the training code, in the research environment)
 /workspace/.venv/bin/python -m unittest discover -s tests
@@ -308,7 +318,7 @@ upload then gets the same card and Level 2 sources as a gallery example; for an 
 WikiArt works, with their similarity and links, are listed under "How this was found" as "Visually similar works
 (not this artwork)" (1.10.0): they are never looked up, cited or called sources. Peak RSS of `cloud_live` with the index, three uploads in a
 row: 1923-1944 MB with the CPU torch wheel Cloud installs and the 117,712-work index (1790-1815 MB with the 49k index,
-1710-1765 MB without one; Cloud's limit is about 2.7 GB; `tests/test_cloud_live.py` checks < 2000 MB, so a much
+1710-1765 MB without one; Cloud's limit is about 2.7 GB; `tests/test_cloud_live.py` checks < 2,100 MB (2,000 until 1.13.2; later runs measured up to 2,021 MB, also on unchanged code), so a much
 larger index would need that limit revisited).
 
 **Cold start on Cloud (1.13.1).** After 1.13.0 uploads failed on Cloud and the page was slow. Measured locally in

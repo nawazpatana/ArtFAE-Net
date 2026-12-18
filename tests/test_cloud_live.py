@@ -161,6 +161,14 @@ def hook(event, args):
             writes.append(("open", str(path), mode))
     elif event in WATCH:
         writes.append((event, str(args[0]) if args else ""))
+import threading, time
+_anon = [0]
+def _sample():  # RssAnon: memory the kernel cannot reclaim (VmHWM also counts the memory-mapped index's file pages)
+    while True:
+        v = int(next(l for l in open("/proc/self/status") if l.startswith("RssAnon")).split()[1])
+        _anon[0] = max(_anon[0], v)
+        time.sleep(0.02)
+threading.Thread(target=_sample, daemon=True).start()
 at = AppTest.from_file({entry!r}, default_timeout=900); at.run()
 def upload(at, file):
     if not at.get("file_uploader"):
@@ -176,6 +184,7 @@ for name, data, mime in UPLOADS:
 print("WRITES", writes)
 # VmHWM is this process's own peak; getrusage's ru_maxrss would include the forking pytest process (kept across exec)
 print("PEAK_MB", int(next(l for l in open("/proc/self/status") if l.startswith("VmHWM")).split()[1]) / 1024)
+print("PEAK_ANON_MB", _anon[0] / 1024)
 """
 
 
@@ -191,10 +200,14 @@ def test_uploads_never_touch_disk_or_logs():
     assert "secret-holiday" not in out.stderr and "secret-holiday" not in out.stdout.replace(writes, "")
 
 
-def test_peak_memory_three_uploads_under_2gb(tmp_path):
+def test_peak_memory_three_uploads_under_2_1gb(tmp_path):
     """A fresh process: page, then 3 different uploads in a row (engine loaded on the first) with the Cloud index
-    loaded; peak RSS < 2.0 GB with the CPU torch wheel Cloud installs (1923-1944 MB with the 117,712-work index,
-    2026-12-18; 1790-1815 MB with the 49k index, 2026-12-09; 1710-1765 without an index). A CUDA torch build (artfae_demo/.venv) maps about 250 MB more of CUDA libraries, so there
+    loaded; peak RSS (VmHWM) < 2,100 MB with the CPU torch wheel Cloud installs, about 665 MiB under Cloud's limit.
+    Measured with the 117,712-work index: 1923-1944 MB (2026-12-18, first runs), then 1923-2021 MB in later runs,
+    the same on the unchanged 1.13.1 commit (machine noise), so the earlier 2,000 MB bound was raised to 2,100;
+    1790-1815 MB with the 49k index (2026-12-09); 1710-1765 without an index. Also printed: the anonymous part
+    (RssAnon, about 0.5 GB): the CLIP weights and the index are memory-mapped files, so most of the peak is file
+    pages. A cold start (downloads, no hf_xet) is measured separately: 1,984 MiB (app/README.md). A CUDA torch build (artfae_demo/.venv) maps about 250 MB more of CUDA libraries, so there
     only Cloud's own limit is checked."""
     uploads = [(f"m{i}.jpg", upload_bytes("JPEG", i), "image/jpeg") for i in (5, 6, 7)]
     code = AUDIT.format(app=str(APP), entry=str(ROOT / "streamlit_cloud" / "streamlit_app.py"))
@@ -206,11 +219,13 @@ def test_peak_memory_three_uploads_under_2gb(tmp_path):
                      env_extra={"ICON_INDEX": "hub", "ICON_INDEX_PATH": str(copy)})
     assert out.returncode == 0, out.stderr[-4000:]
     assert "artwork index: 117,712 artworks" in out.stderr, out.stderr[-2000:]
-    peak = float(next(l for l in out.stdout.splitlines() if l.startswith("PEAK_MB")).split()[1])
+    peak = float(next(l for l in out.stdout.splitlines() if l.startswith("PEAK_MB ")).split()[1])
+    anon = float(next(l for l in out.stdout.splitlines() if l.startswith("PEAK_ANON_MB")).split()[1])
     import torch
     from test_cloud_assets import CLOUD_MEMORY_LIMIT_MIB
-    limit = CLOUD_MEMORY_LIMIT_MIB if torch.version.cuda else 2000
-    print(f"peak RSS {peak:.0f} MB (torch {torch.__version__}, CUDA {torch.version.cuda}, limit {limit:.0f})")
+    limit = CLOUD_MEMORY_LIMIT_MIB if torch.version.cuda else 2100
+    print(f"peak RSS {peak:.0f} MB, anonymous {anon:.0f} MB (torch {torch.__version__}, CUDA {torch.version.cuda}, "
+          f"limit {limit:.0f})")
     assert peak < limit, f"peak RSS {peak:.0f} MB"
 
 

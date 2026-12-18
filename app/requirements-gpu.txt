@@ -1,0 +1,19 @@
+# ArtFAE-Net demo, local "full" mode with a CUDA GPU: torch from PyPI (on Linux the CUDA build, with ~2 GB of
+# nvidia-* packages). Versions pinned to the environment the model was evaluated in (Python 3.12).
+#   pip install -r app/requirements-gpu.txt
+# Without a GPU, and on Streamlit Cloud, use app/requirements.txt (CPU-only torch). Same pins otherwise
+# (tests/test_cloud_requirements.py).
+streamlit==1.66.1
+torch==2.13.0
+transformers==4.57.6
+tokenizers==0.22.2
+safetensors==0.8.0
+pillow==12.2.0
+pillow-heif==1.8.1  # HEIC/HEIF uploads from iPhones (optional: without it the uploader just does not offer HEIC)
+numpy==2.5.1
+pandas==3.0.6
+plotly==7.1.0
+fpdf2==2.9.0  # "Download my interpretation" as PDF (font: app/assets/fonts); without it the app offers the .txt only
+fonttools==4.69.1  # fpdf2: embeds and subsets the Noto Sans TC font
+requests==2.34.2  # iconography sources (Wikidata, Wikipedia, museums): titles and artists only
+anthropic==2.22.0  # opt-in Level 2/3 analysis with Claude (iconography.py); key ANTHROPIC_API_KEY in st.secrets

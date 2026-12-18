@@ -139,14 +139,16 @@ default model is “Emotion distribution” (R1); “Rare-emotion sensitivity”
 a five-seed ensemble. Uploaded images are not stored.
 
 ```bash
-pip install -r app/requirements.txt
+pip install -r app/requirements.txt                      # CPU-only torch; with a CUDA GPU: app/requirements-gpu.txt
 streamlit run app/streamlit_app.py                       # full mode: CLIP ViT-L/14@336 is downloaded on first use
 APP_MODE=cloud_live streamlit run app/streamlit_app.py   # as on Streamlit Cloud: vision tower only, CPU
 APP_MODE=gallery streamlit run app/streamlit_app.py      # torch-free: the 12 examples, precomputed
 ```
 
 Streamlit Community Cloud runs `streamlit_cloud/streamlit_app.py` with `streamlit_cloud/requirements.txt`
-(CPU-only torch, about 1.7 GB of memory). When deploying, select **Python 3.12** under "Advanced settings" (3.13 also
+(CPU-only torch, about 1.7 GB of memory). A deployment with main file `app/streamlit_app.py` works the same way: Cloud
+then installs `app/requirements.txt` (also CPU-only), and `app/cloud_env.py` recognises Cloud and switches to
+`cloud_live`. When deploying, select **Python 3.12** under "Advanced settings" (3.13 also
 works; **not 3.14**, which Cloud may preselect: transformers 4.57.6 cannot load CLIP there, so the app falls back to
 the example gallery and says so in its log). Python cannot be changed after deployment (delete the app and deploy it
 again). `tests/test_cloud_requirements.py` checks

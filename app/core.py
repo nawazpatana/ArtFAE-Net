@@ -39,7 +39,7 @@ UPLOAD_MAX_BYTES = 10 * 1024 * 1024   # 10 MB
 UPLOAD_MAX_PIXELS = 50_000_000        # decoded size guard (a 10 MB PNG can expand to gigabytes)
 DRAFT = 512                           # as artfae_balance.extract_features.load_image: im.draft("RGB", (512, 512))
 
-APP_VERSION = "1.13.1"                 # shown beside every result and written into the JSON record
+APP_VERSION = "1.13.2"                 # shown beside every result and written into the JSON record
 # The result card reports a dispersed distribution instead of a single top emotion when the two highest predicted
 # proportions are within this many percentage points (0.05 = 5 points), compared on the unrounded values.
 DISPERSED_MAX_GAP = 0.05
@@ -52,15 +52,16 @@ SENTIMENT = {"amusement": "positive", "awe": "positive", "contentment": "positiv
              "something_else": "other"}
 
 
-def app_mode(secrets=None) -> str:
-    """APP_MODE from the environment, else from Streamlit secrets (pass st.secrets), else "full"."""
+def app_mode(secrets=None, default: str | None = None) -> str:
+    """APP_MODE from the environment, else from Streamlit secrets (pass st.secrets), else default (on Streamlit
+    Cloud: cloud_env.apply()), else "full"."""
     mode = os.environ.get("APP_MODE")
     if not mode and secrets is not None:
         try:
             mode = secrets.get("APP_MODE")
         except Exception:  # no secrets.toml: Streamlit raises instead of returning None
             mode = None
-    mode = (mode or "full").strip().lower()
+    mode = (mode or default or "full").strip().lower()
     if mode not in APP_MODES:
         raise ValueError(f"APP_MODE must be one of {APP_MODES}, not {mode!r}")
     return mode
