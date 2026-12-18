@@ -40,13 +40,16 @@ UPLOADS = not GALLERY
 
 # Errors behind the friendly "error_image" / "error_model" messages go to stderr with their traceback (the Streamlit
 # Cloud log), never to the page. One handler, even though Streamlit re-executes this script on every interaction.
-LOG = logging.getLogger("artfae.app")
-if not LOG.handlers:
+# The handler is on the parent "artfae" logger, so artfae.app and artfae.iconography (source and model errors, the
+# Claude token counts) both reach it.
+_ROOT_LOG = logging.getLogger("artfae")
+if not _ROOT_LOG.handlers:
     _h = logging.StreamHandler(sys.stderr)
     _h.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
-    LOG.addHandler(_h)
-    LOG.setLevel(logging.INFO)
-    LOG.propagate = False
+    _ROOT_LOG.addHandler(_h)
+    _ROOT_LOG.setLevel(logging.INFO)
+    _ROOT_LOG.propagate = False
+LOG = logging.getLogger("artfae.app")
 if GALLERY:
     import core as inf  # noqa: E402  (same helper names as inference, without torch)
 else:
@@ -1242,7 +1245,7 @@ def iconology(r, V, example, key, data=None, img=None):
         else:
             card = ui.summary_card(tr("icon_sum_eyebrow"), tr("icon_not_recognised"), extra=similar_works_html(ident))
         l2 = card + l2
-        if lookup:
+        if lookup and not ai:  # "the image stays on the server": only true when it was not sent to the model
             l2 += ui.caption(tr("icon_ai_x_template"))
         st.markdown(ui.level(tr("icon_l2_h"), tr("icon_l2_x"), l2), unsafe_allow_html=True)
         if subs and ident["recognised"]:  # secondary once the artwork is known: collapsed, under its sources

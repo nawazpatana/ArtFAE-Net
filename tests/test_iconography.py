@@ -1254,6 +1254,8 @@ def test_claude_opt_in_shows_cited_levels_2_and_3_above_the_own_box(gallery_app,
     assert html.index(escape(i18n.t(lang, "icon_ai_l3"))) < html.index(escape(i18n.t(lang, "icon_l3_private")))
     assert len(claude.requests) == 1 and claude.keys == ["test-key"]
     assert ("繁體中文" in prompt_of(claude.requests[0])) == (lang == "zh")
+    # the image was sent: the page must not say it stayed on the server
+    assert escape(i18n.t(lang, "icon_ai_x_template")) not in html
     at.run()  # a rerun reuses the session's answer
     assert len(claude.requests) == 1
 
