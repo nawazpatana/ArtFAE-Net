@@ -308,6 +308,7 @@ div[data-testid="stTabs"] {{ margin-top: .8rem; }}
 .af-badge {{ display: inline-block; margin: .1rem 0 0 0; padding: .16rem .7rem; border-radius: 99px; font-size: .9rem;
     font-weight: 600; border: 1px solid var(--af-border); background: var(--af-track); color: var(--af-text); }}
 .af-badge-matched {{ border-color: #2f7d4f; color: #1f5e39; background: #e7f4ec; }}
+.af-badge-link {{ border-color: #2f7d4f; color: #1f5e39; background: #eef6f0; }}
 .af-badge-ai_checked {{ border-color: #2b6a9e; color: #1d4f78; background: #e6f0f8; }}
 .af-badge-ai_unverified {{ border-color: #a5671b; color: #7a4a0f; background: #fbf0e1; }}
 .af-badge-none {{ color: var(--af-muted); }}
@@ -734,7 +735,7 @@ def definition_list(rows, cls="af-meta") -> str:
     return f'<dl class="{cls}">' + "".join(f"<dt>{esc(a)}</dt><dd>{esc(b)}</dd>" for a, b in rows) + "</dl>"
 
 
-BADGES = ("matched", "ai_checked", "ai_unverified", "none")  # status_card: one badge per identification state
+BADGES = ("matched", "link", "ai_checked", "ai_unverified", "none")  # status_card: one badge per identification state
 
 
 def status_card(title: str, who: str, badge: str, kind: str) -> str:

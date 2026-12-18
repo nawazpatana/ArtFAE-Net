@@ -56,7 +56,7 @@ import zipfile
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, unquote, urlsplit
 
 import numpy as np
 
@@ -123,7 +123,7 @@ IMAGE_MAX_PX = 1024        # the image sent is downscaled to fit this square (fe
 MAX_RETRIES = 1            # the SDK's own retries (429, 5xx, 529 overloaded, connection), with backoff
 CANDIDATE_MIN = 0.80       # no confirmed match: index works at least this similar are candidates for the AI model
 ID_MAX_TOKENS = 300        # the identification answer (JSON) is short
-ID_VERSION = "2026-12-18.2"  # bump when ID_SYSTEM, ID_TASK or ID_SCHEMA change: cached identifications are not reused
+ID_VERSION = "2026-12-18.3"  # bump when ID_SYSTEM, ID_TASK or ID_SCHEMA change: cached identifications are not reused
 PROMPT_VERSION = "2026-12-18.1"  # bump when SYSTEM, the task texts or parsing change: old cached answers are not reused
 ANSWER_CACHE_MAX = 256           # model answers kept in memory (this process only; never written to disk)
 SOURCE_CACHE_MAX = 256           # complete source lookups kept in memory, per artwork (same rules as the answers)
@@ -133,7 +133,7 @@ WIKIDATA_TIMEOUT = 20      # the SPARQL endpoint often needs 5-10 s for the firs
 WIKIDATA_RETRY_WAIT = 1.0  # seconds before the one retry of a failed Wikidata query
 YEAR_TOLERANCE = 5         # a title shared by several of the artist's works: the work whose inception year is nearest
 #                            to the slug's year, if within this many years and unique
-USER_AGENT = "ArtFAE-Net-demo/1.9 (research prototype; iconological reading)"
+USER_AGENT = "ArtFAE-Net-demo/1.10 (research prototype; iconological reading)"
 WIKIDATA_SPARQL = "https://query.wikidata.org/sparql"
 WIKIDATA_API = "https://www.wikidata.org/w/api.php"  # wbsearchentities: an AI-identified work by its title
 VISION_URL = "https://vision.googleapis.com/v1/images:annotate"  # Google Cloud Vision, WEB_DETECTION (reverse search)
@@ -646,7 +646,10 @@ def gather_sources(art: dict, get=None) -> Sources:
     if art.get("artwork_id"):  # a work in the index: its WikiArt entry, and Wikidata by its WikiArt ID or title
         out = Sources([wikiart_source(art)])
         qid, artist_qid = _try(out.failed, "Wikidata", lambda: wikidata_link(art, get), (None, None))
-    else:  # identified by the AI model (not in the index): Wikidata by title and artist only
+    elif art.get("link_qid"):  # the viewer's link named the Wikidata item (a Wikipedia or Wikidata page)
+        out = Sources([])
+        qid, artist_qid = art["link_qid"], art.get("link_artist_qid")
+    else:  # identified by the AI model or a WikiArt link (not in the index): Wikidata by title and artist only
         out = Sources([])
         qid, artist_qid = _try(out.failed, "Wikidata", lambda: wikidata_search(art, get), (None, None))
     out.qid = qid
@@ -673,7 +676,10 @@ def gather_sources(art: dict, get=None) -> Sources:
         out.items += [s] if s else []
     if any(links.get(k) for k in ("met", "artic", "cleveland")):
         out.items += _try(out.failed, "museum", lambda: museum(links, get), [])
-    if not art.get("artwork_id") and art.get("found_url") and art.get("found_kind") in ("wikiart", "museum"):
+    if art.get("identified_by") == "link":  # the viewer's own link: always a source, unless already listed
+        if _same_page(art["found_url"]) not in {_same_page(x.url) for x in out.items}:
+            out.items.append(found_page_source(art))
+    elif not art.get("artwork_id") and art.get("found_url") and art.get("found_kind") in ("wikiart", "museum"):
         out.items.append(found_page_source(art))  # found by reverse image search: cited, with Wikidata or without
     out.failed = list(dict.fromkeys(out.failed))
     return out
@@ -686,7 +692,8 @@ _SOURCES_LOCK = threading.Lock()
 def cached_sources(art: dict, get=None) -> Sources:
     """gather_sources(), remembered per artwork while every source answered; a lookup with a failure is not kept, so
     the next request tries again."""
-    key = art.get("artwork_id") or "ai:" + "|".join(_plain(art.get(k) or "") for k in ("artist", "title", "year"))
+    key = art.get("artwork_id") or ("link:" + art["found_url"] if art.get("identified_by") == "link" else "") or \
+        "ai:" + "|".join(_plain(art.get(k) or "") for k in ("artist", "title", "year"))
     with _SOURCES_LOCK:
         if key in _SOURCES:
             _SOURCES.move_to_end(key)
@@ -943,6 +950,8 @@ ID_NOTE = {  # build_prompt, for a work the AI model identified from the image (
                  "index's near matches; the index alone was not sure enough.",
     "web": "This identification comes from a reverse image search that found the image on a web page (see the "
            "documents), confirmed by an AI model from the image; it is not an image index match.",
+    "link": "The viewer identified this artwork by giving its page (see the documents); it is not an image index "
+            "match. Check that the image fits the documents; if it plainly does not, say so at the start of Level 2.",
     "checked": "This identification was made by an AI model from the image and then found in Wikidata; it is not an "
                "image index match.",
     "unchecked": "This identification was made by an AI model from the image and could not be checked: no document "
@@ -996,7 +1005,7 @@ def build_prompt(level1: str, sources: list, art: dict | None, lang: str) -> tup
         who = f"{art['artist']}, {art['title']}" + (f" ({art['year']})" if art.get("year") else "")
         task = TASK_MATCHED.format(who=who, l2=L2, l3=L3, lang=LANG_NOTE[lang])
         if art.get("identified_by"):  # not an image-index match: say how it was identified, and how sure that is
-            how = art["identified_by"] if art["identified_by"] in ("candidate", "web") else \
+            how = art["identified_by"] if art["identified_by"] in ("candidate", "web", "link") else \
                 "checked" if art.get("verified") else "unchecked"
             task = ID_NOTE[how] + "\n" + task
     else:
@@ -1019,6 +1028,10 @@ def _numbers(group: str, n_docs: int) -> list:
     return sorted(set(out))
 
 
+# a sentence ends at . ! ? (or 。！？), but not after an initial ("Abraham A. Manievich"), "St." or "c. 1512"
+_SENTENCE_END = re.compile(r"(?<=[.!?。！？])(?<!\b[A-Z]\.)(?<!\bSt\.)(?!(?<=\bc\.)\s*\d)(?=\s|[^\s.!?。！？\d])")
+
+
 def parse_cited(text: str, n_docs: int) -> list:
     """Model text with [n] markers -> [Segment]: each run of text keeps the valid citations that follow it; numbers
     outside 1..n_docs are dropped, and a run with none left is uncited. Punctuation after a marker stays with the
@@ -1039,7 +1052,7 @@ def parse_cited(text: str, n_docs: int) -> list:
             segs.append(Segment(p, []))
     out = []  # a citation covers only the sentence it ends: earlier sentences of the same run are uncited
     for sg in segs:
-        sents = [x for x in re.split(r"(?<=[.!?。！？])(?=\s|[^\s.!?。！？\d])", sg.text) if x.strip()]
+        sents = [x for x in _SENTENCE_END.split(sg.text) if x.strip()]
         out += [Segment(x, []) for x in sents[:-1]] + [Segment(sents[-1] if sents else sg.text, sg.cites,
                                                                 image=sg.image)]
     if out:
@@ -1349,7 +1362,9 @@ possibly, a numbered list of candidate artworks: web pages on which a reverse im
 the artist and title read from the page, or only the page title), and works that an image-similarity search over \
 an art index found. A reverse-search page is strong evidence but can still show a different work, and \
 similar-looking index works are often a different work by the same artist, a copy or a similar composition, so \
-check each candidate against what the image actually shows. Answer only with the JSON object asked for.
+check each candidate against what the image actually shows. A candidate's title may name a person (a portrait of \
+someone): that is not evidence that this image shows that person or is by them. Answer only with the JSON object \
+asked for.
 - candidate: the number of the candidate that is this very artwork (the same composition and figures, possibly \
 cropped or photographed differently), or 0 if none is.
 - artist, title, date: the artwork's artist, its usual English title and its date, copied from the candidate when \
@@ -1391,6 +1406,7 @@ class AiIdent:
     candidate_score: float | None = None  # via "candidate": that work's image similarity
     error: str | None = None              # as Analysis.error
     detail: str = ""
+    title_guess: bool = False             # the model's answer only repeated a similar work's title: not used
 
 
 def candidates(ident: dict) -> list:
@@ -1465,7 +1481,30 @@ def _parse_ident(text: str, cands: list) -> AiIdent:
         out.via = "ai"
         out.art = {"artist": artist, "title": title, "year": str(d.get("date") or "").strip(), "style": "",
                    "identified_by": "ai", "verified": False}
+        if named_in_titles(artist, cands):  # the name may come from a similar work's title, not from the image
+            out.art["from_title"] = True
     return out
+
+
+def _fuzzy_in(word: str, words) -> bool:
+    import difflib
+    return any(w == word or (len(word) >= 5 and difflib.SequenceMatcher(None, word, w).ratio() >= 0.85)
+               for w in words)
+
+
+def named_in_titles(name: str, cands: list) -> bool:
+    """True when a candidate's title names this person ("Artist Abraham Manievitch", a portrait by David Burliuk)
+    while the candidate is by someone else: an AI answer naming that person may just repeat the title (app: such an
+    answer is used only when Wikidata confirms the work). Spelling variants count (Manievich / Manievitch)."""
+    want = [w for w in re.findall(r"\w+", _plain(name)) if len(w) >= 3]
+    if not want:
+        return False
+    for c in cands:
+        t = re.findall(r"\w+", _plain(c.get("title") or ""))
+        by = re.findall(r"\w+", _plain(c.get("artist") or ""))
+        if all(_fuzzy_in(w, t) for w in want) and not all(_fuzzy_in(w, by) for w in want):
+            return True
+    return False
 
 
 def identify_unmatched(img, cands: list, lang: str, prov: Provider, client_factory=None,
@@ -1660,9 +1699,13 @@ def found_page_source(art: dict) -> Source:
     the page title, and the artist and title read from it)."""
     rows = [("Page", art.get("page_title")), ("Title", art.get("title")), ("Artist", art.get("artist")),
             ("Date", art.get("year"))]
-    text = (f"A reverse image search found this image on {art['found_url']}.\n"
-            + "\n".join(f"{k}: {v}" for k, v in rows if v))
-    name = "WikiArt" if art.get("found_kind") == "wikiart" else art.get("found_site") or "museum"
+    head = (f"The viewer gave this page as the artwork's own page: {art['found_url']}." if
+            art.get("identified_by") == "link" else f"A reverse image search found this image on {art['found_url']}.")
+    text = head + "\n" + "\n".join(f"{k}: {v}" for k, v in rows if v)
+    if art.get("page_text"):
+        text += "\n" + art["page_text"]
+    name = {"wikiart": "WikiArt", "wikipedia": "Wikipedia", "wikidata": "Wikidata"}.get(
+        art.get("found_kind") or "", art.get("found_site") or "museum")
     return Source(art.get("found_kind") or "web", f"{name}: {art.get('artist', '')}, {art.get('title', '')}",
                   art["found_url"], text)
 
@@ -1698,3 +1741,159 @@ def reverse_search(img, key: str | None, image_sha256: str | None = None, post=N
         while len(_WEB) > ANSWER_CACHE_MAX:
             _WEB.popitem(last=False)
     return web
+
+
+# ---- "Know the artwork? Paste its WikiArt or Wikipedia link": the viewer names the work. Only these sites are
+# accepted, and the request URLs are built here from the parts read out of the link (never the link itself).
+LINK_DOMAINS = {"wikiart.org": "wikiart", "wikipedia.org": "wikipedia", "wikidata.org": "wikidata"}
+LINK_MAX = 500             # characters; a longer "link" is refused
+PAGE_TEXT_MAX = 1500       # characters of the linked page's summary given to the model as a document
+_WIKI_LANG = re.compile(r"[a-z]{2,3}(?:-[a-z0-9]{2,8})*")
+_QID = re.compile(r"Q[1-9]\d{0,11}")
+
+
+@dataclass
+class LinkResult:
+    art: dict | None = None
+    error: str = ""  # "domain" (not one of LINK_DOMAINS), "not_artwork" (an artist's or list page), "fetch"
+
+
+def http_get_text(url: str, max_bytes: int = 400_000) -> str:
+    """GET -> text (an HTML page), at most max_bytes. Raises on any network or HTTP error. Monkeypatched in the tests."""
+    import requests
+    with requests.get(url, timeout=TIMEOUT, stream=True, allow_redirects=False,
+                      headers={"User-Agent": USER_AGENT, "Accept": "text/html"}) as r:
+        r.raise_for_status()
+        raw = r.raw.read(max_bytes, decode_content=True)
+    return raw.decode(r.encoding or "utf-8", errors="replace")
+
+
+def link_kind(url: str) -> str:
+    """'wikiart' | 'wikipedia' | 'wikidata' for an http(s) link on those sites (any subdomain), else ''. Links with
+    a user name, password or unusual port are refused."""
+    url = (url or "").strip()
+    if not url or len(url) > LINK_MAX or any(c.isspace() for c in url):
+        return ""
+    try:
+        u = urlsplit(url)
+        port = u.port
+    except ValueError:
+        return ""
+    if u.scheme not in ("http", "https") or u.username or u.password or port not in (None, 80, 443):
+        return ""
+    host = (u.hostname or "").rstrip(".")
+    for dom, kind in LINK_DOMAINS.items():
+        if host == dom or host.endswith("." + dom):
+            return kind
+    return ""
+
+
+def _same_page(url: str) -> str:
+    """A URL compared without scheme, "www."/"m." and a trailing slash (to avoid listing one page twice)."""
+    try:
+        u = urlsplit(url or "")
+    except ValueError:
+        return url or ""
+    host = (u.hostname or "").removeprefix("www.").replace(".m.wikipedia.org", ".wikipedia.org")
+    return f"{host}{unquote(u.path).rstrip('/')}".replace(" ", "_").lower()
+
+
+def _entity(qid: str, get) -> dict:
+    d = get(WIKIDATA_API, {"action": "wbgetentities", "ids": qid, "props": "labels|claims",
+                           "languages": "en", "format": "json"})
+    return (d.get("entities") or {}).get(qid) or {}
+
+
+def _claim_ids(ent: dict, prop: str) -> list:
+    out = []
+    for c in (ent.get("claims") or {}).get(prop) or []:
+        v = ((c.get("mainsnak") or {}).get("datavalue") or {}).get("value")
+        if isinstance(v, dict) and v.get("id"):
+            out.append(v["id"])
+    return out
+
+
+def _claim_year(ent: dict, prop: str = "P571") -> str:
+    for c in (ent.get("claims") or {}).get(prop) or []:
+        v = ((c.get("mainsnak") or {}).get("datavalue") or {}).get("value")
+        m = re.match(r"[+-]?0*(\d{3,4})-", (v or {}).get("time", "") if isinstance(v, dict) else "")
+        if m:
+            return m.group(1)
+    return ""
+
+
+def _label(ent: dict) -> str:
+    return ((ent.get("labels") or {}).get("en") or {}).get("value", "")
+
+
+def _from_wikidata(qid: str, get) -> dict | None:
+    """An artwork's Wikidata item -> {title, artist, year, link_qid, link_artist_qid}; None when the item records no
+    creator (P170), e.g. an artist or a place."""
+    ent = _entity(qid, get)
+    creators = _claim_ids(ent, "P170")
+    if not ent or not creators:
+        return None
+    artist = _label(_entity(creators[0], get))
+    title = _label(ent)
+    if not (artist and title):
+        return None
+    return {"title": title, "artist": artist, "year": _claim_year(ent), "link_qid": qid, "qid": qid,
+            "link_artist_qid": creators[0]}
+
+
+def resolve_link(url: str, index: "Index | None" = None, get=None, get_text=None) -> LinkResult:
+    """The viewer's link -> the artwork it names: WikiArt (title, artist and date from the page title; the index row
+    when the work is in the index), Wikipedia (the article's Wikidata item, and its summary as text) or Wikidata (the
+    item). Never raises."""
+    get, get_text = get or http_get, get_text or http_get_text
+    kind = link_kind(url)
+    if not kind:
+        return LinkResult(error="domain")
+    u = urlsplit(url.strip())
+    base = {"identified_by": "link", "verified": False, "style": "", "found_kind": kind}
+    try:
+        if kind == "wikiart":
+            parts = wikiart_parts(f"https://www.wikiart.org{u.path}")
+            if not parts:
+                return LinkResult(error="not_artwork")
+            page = f"https://www.wikiart.org/en/{parts['slug']}"
+            try:
+                m = re.search(r"<title>([^<]{1,400})</title>", get_text(page), re.I)
+                parts = wikiart_parts(page, m.group(1) if m else "") or parts
+            except Exception as e:  # noqa: BLE001  the page did not answer: the names in the link itself
+                LOG.warning("link: WikiArt page not read (%s)", type(e).__name__)
+            row = index_row_by_slug(index, parts["slug"]) if index is not None else None
+            art = {**base, "artist": parts["artist"], "title": parts["title"], "year": parts["year"],
+                   "found_url": page, "found_site": "wikiart.org",
+                   "page_title": f"{parts['title']} - {parts['artist']} - WikiArt.org"}
+            if row:  # a work in the index: its own row (WikiArt ID, style), with the page's own names
+                art = {**art, **row, "verified": True, "found_url": page,
+                       **{k: v for k, v in (("artist", parts["artist"]), ("title", parts["title"]),
+                                            ("year", parts["year"] or row.get("year") or "")) if v}}
+            return LinkResult(art)
+        if kind == "wikipedia":
+            lang = (u.hostname or "").split(".")[0]
+            m = re.match(r"/wiki/([^?#]+)$", u.path)
+            if not _WIKI_LANG.fullmatch(lang) or not m:
+                return LinkResult(error="not_artwork")
+            title = unquote(m.group(1)).replace(" ", "_")
+            d = get(f"https://{lang}.wikipedia.org/api/rest_v1/page/summary/{quote(title, safe='')}")
+            qid = d.get("wikibase_item") or ""
+            art = _from_wikidata(qid, get) if _QID.fullmatch(qid) else None
+            if not art:
+                return LinkResult(error="not_artwork")
+            page = f"https://{lang}.wikipedia.org/wiki/{quote(title, safe='')}"
+            art.update(base, found_url=page, found_site=f"{lang}.wikipedia.org", verified=True,
+                       page_title=d.get("title") or title.replace("_", " "),
+                       page_text=(d.get("extract") or "")[:PAGE_TEXT_MAX])
+            return LinkResult(art)
+        m = re.match(r"/(?:wiki|entity)/(Q[1-9]\d{0,11})/?$", u.path)  # wikidata.org
+        art = _from_wikidata(m.group(1), get) if m else None
+        if not art:
+            return LinkResult(error="not_artwork")
+        art.update(base, found_url=f"https://www.wikidata.org/wiki/{art['link_qid']}", found_site="wikidata.org",
+                   verified=True, page_title=art["title"])
+        return LinkResult(art)
+    except Exception as e:  # noqa: BLE001  network, HTTP or decoding error: logged with its type only
+        LOG.warning("link: %s lookup failed (%s)", kind, type(e).__name__)
+        return LinkResult(error="fetch")

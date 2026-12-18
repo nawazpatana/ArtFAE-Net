@@ -229,7 +229,8 @@ WikiArt URL (no images). It is pinned in `app/iconography.py` (`CLOUD_INDEX`) by
 (`73f549ea…ef7f`); a file that does not match is refused, and the app then behaves as without an index. The download
 and load run in a background thread, so the page is not blocked; an upload waits for it (at most 180 s). An identified
 upload then gets the same card and Level 2 sources as a gallery example; for an unidentified one the 3 most similar
-WikiArt works, with their similarity and links, are listed under "How this was found". Peak RSS of `cloud_live` with the index, three uploads in a
+WikiArt works, with their similarity and links, are listed under "How this was found" as "Visually similar works
+(not this artwork)" (1.10.0): they are never looked up, cited or called sources. Peak RSS of `cloud_live` with the index, three uploads in a
 row: 1790-1815 MB with the CPU torch wheel Cloud installs (1710-1765 MB without the index; Cloud's limit is about
 2.7 GB; `tests/test_cloud_live.py` checks < 2000 MB). `gallery` mode (no torch) loads no index.
 
@@ -310,9 +311,8 @@ sources as soon as the result is shown. **The image itself is never sent anywher
 names and identifiers go into the queries, and a note under Level 2 says so. `ICON_SOURCES = "off"` (environment,
 else `.streamlit/secrets.toml`) turns the lookup off for an offline installation; the test suite does that in
 `tests/conftest.py` and the lookup's own tests turn it back on with faked answers. The lookup covers the sources of
-the identified artwork, or, when the image is not identified (and the index is
-installed), of its 3 most similar WikiArt works by CLIP image similarity (duplicate entries skipped), which the page
-labels as similar works whose records only suggest what the image might show. The sources: WikiArt metadata
+the identified artwork only (since 1.8.0 an unidentified image gets no lookup; its most similar works are only listed
+as visually similar). The sources: WikiArt metadata
 (from the index), Wikidata (P180 depicts, P921
 main subject, P1257 Iconclass, P88 commissioned by, P276 location, P195 collection, P571 inception; linked by WikiArt
 ID P6002, else by the artist's work with the same English title and year), Iconclass's definition of each
@@ -396,7 +396,24 @@ confidence answer is used:
 | candidate confirmed by the model | "Identified by AI among the closest index matches: …" with its similarity and the model's reasons | the index work's |
 | named by the model, found in Wikidata | "Identified by AI, then checked against Wikidata: …" with the Wikidata item | Wikidata (title search `wbsearchentities`, kept only if a creator P170 shares a name word with the artist, nearest inception year first), Wikipedia, Iconclass, museum |
 | named by the model, not in Wikidata | "Identified by AI, not verified: …"; the prompt tells the model that no document confirms it | none (Level 1 only) |
-| nothing identified (or not opted in) | "Artwork not recognised", the 3 most similar works, possible subjects (CLIP, not verified) | the attribute-based hypotheses below |
+| nothing identified (or not opted in) | "Artwork not recognised", the visually similar works (not this artwork), possible subjects (CLIP, not verified) | none |
+| named from the viewer's link | "Identified from your link: …" | the linked page, plus Wikidata (the item the link names, else the title search), Wikipedia, Iconclass, museum |
+
+A model answer that only repeats a person named in a similar work's title (for example "Artist Abraham Manievitch",
+a 1925 portrait by David Burliuk, for Manievich's own charcoal self-portrait) is used only when Wikidata records the
+work; otherwise the image stays "not identified" and that work stays in the similar-works list (`named_in_titles`,
+1.10.0). The identification prompt also says that a title naming a person is not evidence of who is shown or who made
+it.
+
+**"Know the artwork?" link (1.10.0).** For an upload the index did not confirm, a field under Level 2 takes a link to
+the artwork's own page on wikiart.org, wikipedia.org or wikidata.org (any language subdomain); anything else, a user
+name or password in the link, or another port is refused without a request (`icon.link_kind`). The request URLs are
+rebuilt from the parts read out of the link (WikiArt: the artist and title slugs; Wikipedia: the language and article
+title, via the REST summary API; Wikidata: the QID), never the pasted string. WikiArt gives the title, artist and date
+from the page title (else from the slugs), and the index row when the work is in the index; Wikipedia and Wikidata give
+the item's label, creator (P170) and inception (P571), and a page without a creator (an artist, a place) is refused as
+not an artwork. The page is then a cited source of the normal Level 2/3 (with the AI after the opt-in, or the
+sources' sentences without it; no image is sent for the link itself), and the card says "Identified from your link".
 
 **Reverse image search (optional, Google Cloud Vision).** With `GOOGLE_VISION_API_KEY` set (`st.secrets` first, then
 the environment), an image the index did not confirm is first sent, after the same opt-in, to Cloud Vision's

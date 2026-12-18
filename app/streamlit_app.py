@@ -11,6 +11,7 @@ results come from app/assets/precomputed/gallery.json (app/precompute_gallery.py
 are decoded in memory (core.load_upload); they are never written to disk, and file names are not logged.
 """
 import base64
+import dataclasses
 import datetime
 import hashlib
 import io
@@ -224,7 +225,20 @@ def icon_sources(art: dict):
     return icon.cached_sources(art)
 
 
-def icon_lookup(ident: dict, key: str):
+def viewer_link(url: str):
+    """The viewer's "Know the artwork?" link, resolved once per link in this session (icon.resolve_link)."""
+    memo = ss.setdefault("icon_links", {})
+    if url not in memo:
+        if icon.link_kind(url):
+            with st.status(tr("icon_prog_link"), expanded=False) as status:
+                memo[url] = icon.resolve_link(url, icon_index(APP_MODE))
+                status.update(label=tr("icon_prog_done"), state="complete")
+        else:  # not one of the accepted sites: nothing is fetched
+            memo[url] = icon.resolve_link(url)
+    return memo[url]
+
+
+def icon_lookup(ident: dict, key: str):  # key: the image's, plus the viewer's link if any
     """The works Level 2 reports on, with their sources: the identified artwork, else the CLIP top-k most similar
     WikiArt works. Looked up once per image (session memory); called when Level 2 is shown (no tickbox).
     -> (works [(row, Sources, similar)], failed source names)."""
@@ -345,7 +359,8 @@ def wikiart_page(example, ident) -> str:
 
 
 def similar_works_html(ident) -> str:
-    """An unidentified upload: the index's most similar WikiArt works, each with its similarity and WikiArt link."""
+    """An unidentified upload: the index's most similar WikiArt works, each with its similarity and WikiArt link,
+    under "Visually similar works (not this artwork)": never called or cited as sources."""
     near = ident.get("neighbours") or []
     if not near:
         return ""
@@ -353,7 +368,7 @@ def similar_works_html(ident) -> str:
         f'<li><a href="{ui.esc(n.get("url") or icon.wikiart_url(n["artwork_id"])[0])}" target="_blank" rel="noopener">'
         f'{ui.esc(ui.caption_text(n.get("artist") or "", n.get("title") or tr("untitled"), n.get("year") or ""))}</a>'
         f' · {ui.esc(tr("icon_sum_similar_score", score=f"{n["score"]:.3f}"))}</li>' for n in near)
-    return (f'<p class="line">{ui.esc(tr("icon_sum_similar", k=len(near)))}</p>'
+    return (f'<p class="line">{ui.esc(tr("icon_sum_similar"))}</p>'
             f'<ol class="af-similar">{items}</ol>')
 
 
@@ -1073,14 +1088,15 @@ def level1_text(r, V) -> str:
     ])
 
 
-def icon_ai(img, r, V, ident, key, data=None):
+def icon_ai(img, r, V, ident, key, data=None, link: str = ""):
     """Gather the sources and ask the model, once per image, language and model setting; the answer is kept in this
     session only. Called only when the opt-in box is ticked. An image the index did not confirm is first identified
     by the model (icon.identify_unmatched: one of the near matches, or a work it recognises, then looked up in
     Wikidata); if that request fails, the analysis is not requested either.
     -> (Analysis, documents, failed source names, icon.AiIdent or None when the index confirmed the work)."""
     memo = ss.setdefault("icon_ai", {})
-    k = (key, L, r["mode"], bool(r["prior_correction"]), ICON_PROVIDER.name, ICON_PROVIDER.model, bool(VISION_KEY))
+    k = (key, L, r["mode"], bool(r["prior_correction"]), ICON_PROVIDER.name, ICON_PROVIDER.model, bool(VISION_KEY),
+         link)
     if k not in memo:
         art = ident["artwork"]
         model = ICON_PROVIDER.name != "template"
@@ -1097,6 +1113,10 @@ def icon_ai(img, r, V, ident, key, data=None):
                     status.update(label=tr("icon_prog_identify", provider=provider_label()))
                 aiid = icon.identify_unmatched(img, web_cands + icon.candidates(ident), L, ICON_PROVIDER,
                                                image_sha256=sha)
+                if aiid.art and aiid.art.get("from_title"):  # the name may only repeat a similar work's title:
+                    status.update(label=tr("icon_prog_sources"))  # used only when Wikidata records that work
+                    if not icon_sources(aiid.art).qid:
+                        aiid = dataclasses.replace(aiid, art=None, via="", title_guess=True)
                 if aiid.art:
                     art = dict(aiid.art)
                     status.update(label=tr("icon_prog_sources"))
@@ -1171,6 +1191,13 @@ def identification_html(ident, example, wikidata_down: bool = False) -> str:
         return (f'<p style="margin:0"><b>{ui.esc(tr("icon_ai_id_candidate", who=who_of(ident["artwork"])))}</b></p>'
                 + p("af-muted", tr("icon_ai_id_candidate_x", score=f'{ident["score"]:.3f}', t=f"{ICON_THRESHOLD:.2f}",
                                    model=ICON_PROVIDER.model)) + reason)
+    if ident.get("via") == "link":  # the viewer's own link
+        a = ident["artwork"]
+        best = ident.get("index_score")
+        return (f'<p style="margin:0"><b>{ui.esc(tr("icon_link_id", who=who_of(a)))}</b></p>'
+                + p("af-muted", tr("icon_link_id_x", url=a.get("found_url") or "",
+                                   score=f"{best:.3f}" if best is not None else "–"))
+                + (p("af-muted", tr("icon_link_id_wd", qid=a["qid"])) if a.get("qid") else ""))
     if ident.get("via") == "web":  # a reverse-image-search page, confirmed by the model
         a = ident["artwork"]
         best = ident.get("index_score")
@@ -1220,6 +1247,8 @@ def badge_kind(example, ident) -> str:
         return "none"
     if not ident.get("via"):
         return "matched"
+    if ident["via"] == "link":
+        return "link"
     return "ai_checked" if (ident.get("artwork") or {}).get("qid") else "ai_unverified"
 
 
@@ -1296,6 +1325,13 @@ def iconology(r, V, example, key, data=None, img=None):
         ident = identify(data, r, example) if data is not None else icon.known(example) if example else \
             {"recognised": False, "score": None, "artwork": None}
         works = []
+        # "Know the artwork?": an upload the index did not confirm may be named by the viewer's own link
+        offer_link = example is None and not ident["recognised"]
+        link = (ss.get(f"icon_link_{key}") or "").strip() if offer_link else ""
+        link_res = viewer_link(link) if link else None
+        if link_res is not None and link_res.art:
+            ident = {**ident, "recognised": True, "artwork": link_res.art, "via": "link",
+                     "index_score": ident.get("score"), "score": None, "verified": True}
         # possible subjects: uploads only, CLIP zero-shot on this server (no network)
         subs = icon.possible_subjects(icon_subjects(), r.get("embedding")) if example is None else []
         notations: list = []
@@ -1318,8 +1354,8 @@ def iconology(r, V, example, key, data=None, img=None):
         elif ICON_PROVIDER.reason == "no_key":  # configured for Claude but no key: say so, then the sources' Level 2
             st.markdown(ui.caption(tr("icon_ai_no_key")), unsafe_allow_html=True)
         # the default (no model): the sources are looked up straight away, titles and artists only, never the image
-        lookup = ICON_SOURCES and (not llm or consent)
-        ai = icon_ai(img, r, V, ident, key, data) if llm and consent and img is not None else None
+        lookup = ICON_SOURCES and (not llm or consent or ident.get("via") == "link")  # a link sends no image
+        ai = icon_ai(img, r, V, ident, key, data, link) if llm and consent and img is not None else None
         aiid = ai[3] if ai else None
         ident = ai_identified(ident, aiid)  # the model may have identified a work the index did not confirm
         known = bool(example) or ident["recognised"]
@@ -1335,7 +1371,7 @@ def iconology(r, V, example, key, data=None, img=None):
                 blocks, docs = icon.compose_level2([(ident["artwork"], srcs, False)], L, icon_subjects())
                 segs2 = blocks[0].segments[:5]
         elif lookup and known:  # from the sources, without a model (or after a failed request): 5 sentences at most
-            works, failed = icon_lookup(ident, key)
+            works, failed = icon_lookup(ident, key + (f"|{link}" if ident.get("via") == "link" else ""))
             if works:
                 blocks, docs = icon.compose_level2(works, L, icon_subjects())
                 segs2 = blocks[0].segments[:5]
@@ -1357,14 +1393,23 @@ def iconology(r, V, example, key, data=None, img=None):
             if seen:
                 body += ui.caption(tr("icon_seen_note"))
             items = [(n, docs[i].title, docs[i].url) for i, n in sorted(nums.items(), key=lambda x: x[1])]
-            page = wikiart_page(example, ident)
+            page = wikiart_page(example, ident) or (ident["artwork"].get("found_url") if ident.get("via") == "link"
+                                                    else "")
             if page and page not in {u for _, _, u in items}:  # the work's WikiArt page, last
-                items.append((len(items) + 1, tr("icon_source"), page))
+                items.append((len(items) + 1, tr("icon_link_source", site=ident["artwork"].get("found_site") or "")
+                              if ident.get("via") == "link" else tr("icon_source"), page))
             l2 += body + ui.source_list(tr("icon_sources_h"), items)
         else:
             l2 += (f'<p class="af-plain">{ui.esc(tr("icon_nr_line"))}</p>'
                    + f'<p class="af-caption">{ui.esc(tr("icon_nr_tip"))}</p>' + possible_subjects_line(subs))
         st.markdown(ui.level(tr("icon_l2_h"), tr("icon_l2_x"), l2), unsafe_allow_html=True)
+        if offer_link:  # only these sites; the page is read for the title, artist and date, never sent the image
+            with st.container(key="icon_link_box"):
+                st.text_input(tr("icon_link_label"), key=f"icon_link_{key}", max_chars=icon.LINK_MAX,
+                              placeholder="https://www.wikiart.org/en/…", help=tr("icon_link_help"))
+                if link_res is not None and link_res.error:
+                    st.markdown(f'<p class="af-caption af-link-error">{ui.esc(tr("icon_link_err_" + link_res.error))}'
+                                '</p>', unsafe_allow_html=True)
 
         # ---- everything technical, in one collapsed expander
         group, why = guided_group(example, subs, notations)
@@ -1373,7 +1418,9 @@ def iconology(r, V, example, key, data=None, img=None):
             how.append(f'<p style="margin:.1rem 0">{ui.esc(tr("icon_how_example"))}</p>')
         else:
             how.append(identification_html(ident, example, wikidata_down="Wikidata" in failed))
-            if aiid is not None and not aiid.art and not aiid.error:  # the model could not identify it either
+            if aiid is not None and aiid.title_guess:  # a name repeated from a similar work's title: not used
+                how.append(ui.caption(tr("icon_ai_id_title_guess", model=ICON_PROVIDER.model)))
+            elif aiid is not None and not aiid.art and not aiid.error:  # the model could not identify it either
                 conf = tr("icon_conf_" + (aiid.confidence or "low"))
                 how.append(ui.caption(tr("icon_ai_id_none", model=ICON_PROVIDER.model, conf=conf)))
             how.append(similar_works_html(ident))

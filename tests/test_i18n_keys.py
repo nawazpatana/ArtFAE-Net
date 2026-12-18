@@ -32,7 +32,8 @@ TEMPLATES = {  # dynamic key template (the variable part as {}) -> every value i
                   "summary", "artist_summary"],
     "icon_qg_{}": QUESTION_GROUPS,  # Level 3 guided questions: the group's name and its three questions
     "icon_conf_{}": ["high", "medium", "low"],  # iconography.AiIdent.confidence (the model could not identify it)
-    "icon_badge_{}": ["matched", "ai_checked", "ai_unverified", "none"],  # ui.BADGES (the Level 2 status badge)
+    "icon_badge_{}": ["matched", "link", "ai_checked", "ai_unverified", "none"],  # ui.BADGES (the Level 2 status badge)
+    "icon_link_err_{}": ["domain", "not_artwork", "fetch"],  # icon.LinkResult.error (the viewer's link)
     "icon_q_{}": [f"{g}_{i}" for g in QUESTION_GROUPS for i in (1, 2, 3)],
     "dl_{}": ["title", "artwork", "answers", "text", "none", "private"],  # interpretation.headings (the download)
 }
