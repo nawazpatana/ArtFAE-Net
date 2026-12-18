@@ -346,7 +346,9 @@ def wikiart_page(example, ident) -> str:
     if example:
         return METADATA[example["file"]].get("source", "")
     a = ident.get("artwork") if ident.get("recognised") else None
-    return (a.get("url") or icon.wikiart_url(a["artwork_id"])[0]) if a else ""
+    if not a or not (a.get("url") or a.get("artwork_id")):  # none, or named by the AI model (not in the index)
+        return ""
+    return a.get("url") or icon.wikiart_url(a["artwork_id"])[0]
 
 
 def similar_works_html(ident) -> str:
@@ -398,8 +400,16 @@ def interpretation_record(r, V, example, ident, data, summary, facts, docs, answ
             art += [(tr("icon_date"), i18n.date(L, str(w["year"])))] if w.get("year") else []
             art += [(tr("icon_style"), i18n.style(L, w["style"]))] if w.get("style") else []
             who = ui.caption_text(w.get("artist") or "", w.get("title") or tr("untitled"), w.get("year") or "")
-            art.append((tr("dl_ident"), tr("icon_match", who=who, score=f'{ident["score"]:.3f}')
-                        if ident.get("score") is not None else tr("icon_match_exact", who=who)))
+            via = ident.get("via")
+            if via == "candidate":
+                line_id = tr("icon_ai_id_candidate", who=who) + f' ({ident["score"]:.3f})'
+            elif via == "ai":
+                line_id = tr("icon_ai_id_checked" if ident.get("verified") else "icon_ai_id_unverified", who=who)
+            elif ident.get("score") is not None:
+                line_id = tr("icon_match", who=who, score=f'{ident["score"]:.3f}')
+            else:
+                line_id = tr("icon_match_exact", who=who)
+            art.append((tr("dl_ident"), line_id))
         else:
             art.append((tr("dl_ident"), tr("icon_not_recognised")))
         if data is not None:
@@ -1091,24 +1101,52 @@ def sources_html(docs, failed) -> str:
 
 
 def icon_ai(img, r, V, ident, key, data=None):
-    """Gather the sources (recognised artworks only) and ask the model, once per image, language and model setting;
-    the answer is kept in this session only. Called only when the opt-in box is ticked."""
+    """Gather the sources and ask the model, once per image, language and model setting; the answer is kept in this
+    session only. Called only when the opt-in box is ticked. An image the index did not confirm is first identified
+    by the model (icon.identify_unmatched: one of the near matches, or a work it recognises, then looked up in
+    Wikidata); if that request fails, the analysis is not requested either.
+    -> (Analysis, documents, failed source names, icon.AiIdent or None when the index confirmed the work)."""
     memo = ss.setdefault("icon_ai", {})
     k = (key, L, r["mode"], bool(r["prior_correction"]), ICON_PROVIDER.name, ICON_PROVIDER.model)
     if k not in memo:
         art = ident["artwork"]
         model = ICON_PROVIDER.name != "template"
-        first = tr("icon_prog_sources") if art else tr("icon_prog_model", provider=provider_label())
+        sha = hashlib.sha256(data).hexdigest() if data is not None else None
+        aiid = None
+        first = tr("icon_prog_sources") if art else tr("icon_prog_identify", provider=provider_label()) if model \
+            else tr("icon_prog_model", provider=provider_label())
         with st.status(first, expanded=False) as status:  # progress while waiting (the model can take a minute)
+            if not ident["recognised"] and model:
+                aiid = icon.identify_unmatched(img, icon.candidates(ident), L, ICON_PROVIDER, image_sha256=sha)
+                if aiid.art:
+                    art = dict(aiid.art)
+                    status.update(label=tr("icon_prog_sources"))
+            if aiid is not None and aiid.error:  # the identification request failed: the analysis would fail too
+                analysis = icon.Analysis(template=True, unconfirmed=True, provider=ICON_PROVIDER.name,
+                                         error=aiid.error, detail=aiid.detail)
+                memo[k] = (analysis, [], [], aiid)
+                status.update(label=tr("icon_prog_done"), state="complete")
+                return memo[k]
             src = icon_sources(art) if art else icon.Sources()
+            if aiid is not None and aiid.via == "ai":  # checked: Wikidata has this title by this artist
+                art["verified"] = aiid.art["verified"] = bool(src.qid)
+                aiid.art["qid"] = src.qid
             if art and model:
                 status.update(label=tr("icon_prog_model", provider=provider_label()))
             analysis, docs = icon.analyse(img, level1_text(r, V), src.items, art, L, ICON_PROVIDER,
-                                          image_sha256=hashlib.sha256(data).hexdigest() if data is not None else None,
-                                          sources_complete=not src.failed)
+                                          image_sha256=sha, sources_complete=not src.failed)
             status.update(label=tr("icon_prog_done"), state="complete")
-        memo[k] = (analysis, docs, src.failed)
+        memo[k] = (analysis, docs, src.failed, aiid)
     return memo[k]
+
+
+def ai_identified(ident: dict, aiid) -> dict:
+    """The identification the page reports: the index's, or, when the model identified the work (aiid.art), that
+    work as if recognised, with "via" ("candidate" | "ai") and, for "ai", "verified" (found in Wikidata)."""
+    if aiid is None or not aiid.art:
+        return ident
+    return {**ident, "recognised": True, "artwork": aiid.art, "via": aiid.via, "index_score": ident.get("score"),
+            "score": aiid.candidate_score, "verified": bool(aiid.art.get("verified")), "reasoning": aiid.reasoning}
 
 
 def icon_ai_status(a) -> str:
@@ -1141,6 +1179,21 @@ def identification_html(ident, example) -> str:
     nxt = ident.get("next")
     nxt_html = (f'<p class="af-muted" style="margin:.2rem 0 0 0">'
                 f'{ui.esc(tr("icon_match_next", who=who_of(nxt), score=f"{nxt["score"]:.3f}"))}</p>') if nxt else ""
+    p = lambda cls, text: f'<p class="{cls}" style="margin:.2rem 0 0 0">{ui.esc(text)}</p>'  # noqa: E731
+    reason = p("af-muted", tr("icon_ai_id_reason", text=ident["reasoning"])) if ident.get("reasoning") else ""
+    if ident.get("via") == "candidate":  # an index near match, confirmed by the model from the image
+        return (f'<p style="margin:0"><b>{ui.esc(tr("icon_ai_id_candidate", who=who_of(ident["artwork"])))}</b></p>'
+                + p("af-muted", tr("icon_ai_id_candidate_x", score=f'{ident["score"]:.3f}', t=f"{ICON_THRESHOLD:.2f}",
+                                   model=ICON_PROVIDER.model)) + reason)
+    if ident.get("via") == "ai":  # named by the model; "verified" when Wikidata has the title by that artist
+        best = ident.get("index_score")
+        who = who_of(ident["artwork"])
+        if ident.get("verified"):
+            return (f'<p style="margin:0"><b>{ui.esc(tr("icon_ai_id_checked", who=who))}</b></p>'
+                    + p("af-muted", tr("icon_ai_id_x", score=f"{best:.3f}" if best is not None else "–",
+                                       model=ICON_PROVIDER.model, qid=ident["artwork"].get("qid") or "")) + reason)
+        return (f'<p style="margin:0"><b>{ui.esc(tr("icon_ai_id_unverified", who=who))}</b></p>'
+                + p("af-muted", tr("icon_ai_id_unverified_x", model=ICON_PROVIDER.model)) + reason)
     if ident["recognised"] and ident.get("score") is None:  # the same file as a gallery example (by its SHA-256)
         return f'<p style="margin:0"><b>{ui.esc(tr("icon_match_exact", who=who_of(ident["artwork"])))}</b></p>'
     if ident["recognised"]:
@@ -1184,12 +1237,9 @@ def iconology(r, V, example, key, data=None, img=None):
         st.markdown(ui.level(tr("icon_l1_h"), tr("icon_l1_x"), inner), unsafe_allow_html=True)
         ident = identify(data, r, example) if data is not None else icon.known(example) if example else \
             {"recognised": False, "score": None, "artwork": None}
-        l2 = identification_html(ident, example) if not example else ""  # the summary card goes first (below)
         works = []
         # possible subjects: uploads only, CLIP zero-shot on this server (no network)
         subs = icon.possible_subjects(icon_subjects(), r.get("embedding")) if example is None else []
-        if not ident["recognised"]:  # an identified work: in an expander under its sources (below)
-            l2 += subjects_html(subs)
         notations: list = []
         llm = ICON_LLM
         consent = False
@@ -1203,9 +1253,18 @@ def iconology(r, V, example, key, data=None, img=None):
         # the default (no model): the sources are looked up straight away, titles and artists only, never the image
         lookup = ICON_SOURCES and (not llm or consent)
         ai = icon_ai(img, r, V, ident, key, data) if llm and consent and img is not None else None
+        aiid = ai[3] if ai else None
+        ident = ai_identified(ident, aiid)  # the model may have identified a work the index did not confirm
+        l2 = identification_html(ident, example) if not example else ""  # the summary card goes first (below)
+        if aiid is not None and not aiid.art and not aiid.error:  # the model could not identify it either
+            l2 += (f'<p class="af-muted" style="margin:.2rem 0 0 0">'
+                   f'{ui.esc(tr("icon_ai_id_none", model=ICON_PROVIDER.model, conf=tr("icon_conf_" + (aiid.confidence or "low"))))}'
+                   f'</p>')
+        if not ident["recognised"]:  # only when neither the index nor the model identified the work; an
+            l2 += subjects_html(subs)  # identified work: in an expander under its sources (below)
         facts, docs = [], []  # for the download: [(heading, [sentences])], the documents they cite
         if ai:  # the viewer opted in: Claude's draft, or the sources' facts if the request failed
-            analysis, docs, failed = ai
+            analysis, docs, failed, _ = ai
             if analysis.template:
                 head = tr("icon_tpl_h")
                 empty = tr("icon_tpl_empty") if ident["recognised"] else tr("icon_tpl_unmatched")
@@ -1215,6 +1274,7 @@ def iconology(r, V, example, key, data=None, img=None):
             body = cited_html(analysis.level2, docs) if analysis.level2 else \
                 (f'<p class="af-muted" style="margin:.2rem 0">{ui.esc(empty)}</p>' if empty else "")
             docs = [d for d in docs if d.kind != "level1"] if ident["recognised"] else []
+            notations = icon.block_notations([icon.Sources(docs)])  # the guided questions, as without the model
             l2 += (f'<div class="af-section">{ui.esc(head)}</div>' + icon_ai_status(analysis) + body
                    + (sources_html(docs, failed) if docs else ""))
             facts = [(head, plain_segments(analysis.level2))] if analysis.level2 else []

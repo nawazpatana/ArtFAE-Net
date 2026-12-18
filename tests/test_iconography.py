@@ -101,14 +101,18 @@ GOOD = (icon.L2 + "\nThe sitter is Paul Alexandre [1], shown seated. He wears a 
         + icon.L3 + "\nPainted in 1909 [2].")
 
 
+NOT_IDENTIFIED = ('{"candidate": 0, "artist": "", "title": "", "date": "", "confidence": "low", '
+                  '"reasoning": "No distinctive work."}')
 REAL_CLIENT = icon._client  # the real factory, before tests/conftest.py replaces it with a guard
 
 
 class FakeAnthropic:
     """Stand-in for anthropic.Anthropic (the claude fixture puts it in place of icon._client): records the key and
-    each messages.create request, and answers with FakeAnthropic.text / stop_reason, or raises FakeAnthropic.raises."""
+    each messages.create request, and answers with FakeAnthropic.text / stop_reason, or raises FakeAnthropic.raises.
+    The identification request (structured output: output_config) is answered with FakeAnthropic.id_text."""
     requests, keys = [], []
     text, stop_reason, raises = GOOD, "end_turn", None
+    id_text = NOT_IDENTIFIED
 
     def __init__(self, key):
         FakeAnthropic.keys.append(key)
@@ -118,7 +122,8 @@ class FakeAnthropic:
         FakeAnthropic.requests.append(kw)
         if FakeAnthropic.raises is not None:
             raise FakeAnthropic.raises
-        content = [SimpleNamespace(type="text", text=FakeAnthropic.text)] if FakeAnthropic.text else []
+        text = FakeAnthropic.id_text if "output_config" in kw else FakeAnthropic.text
+        content = [SimpleNamespace(type="text", text=text)] if text else []
         return SimpleNamespace(content=content, stop_reason=FakeAnthropic.stop_reason,
                                usage=SimpleNamespace(input_tokens=1500, output_tokens=300, cache_read_input_tokens=0,
                                                      cache_creation_input_tokens=1400))
@@ -128,7 +133,9 @@ class FakeAnthropic:
 def claude(monkeypatch):
     FakeAnthropic.requests, FakeAnthropic.keys = [], []
     FakeAnthropic.text, FakeAnthropic.stop_reason, FakeAnthropic.raises = GOOD, "end_turn", None
+    FakeAnthropic.id_text = NOT_IDENTIFIED
     monkeypatch.setattr(icon, "_client", FakeAnthropic)
+    icon.clear_ident_cache()
     return FakeAnthropic
 
 
@@ -170,6 +177,7 @@ def no_real_network(monkeypatch):
     monkeypatch.setenv("ICON_LLM_ENABLED", "off")  # the AI analysis is off unless a test turns it on
     monkeypatch.setenv("ANTHROPIC_API_KEY", "")   # and no key from the environment
     icon.clear_answer_cache()
+    icon.clear_ident_cache()
     icon.clear_source_cache()
     monkeypatch.setattr(icon, "WIKIDATA_RETRY_WAIT", 0)
     monkeypatch.setattr(icon, "MAX_RETRIES", 0)  # the real-SDK tests: no retries, no backoff sleeps

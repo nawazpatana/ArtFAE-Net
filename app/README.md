@@ -366,7 +366,35 @@ or any other proper name) loses the marker and is shown grey; and a sentence tha
 into what viewers feel or experience gets a note that they are the model's estimate of how ArtEmis annotators would
 respond (the prompt asks for that wording). The checks cover the Level 1 description only: a sentence that cites
 WikiArt, Wikidata, Wikipedia or a museum record for something those do not say is not detected, so the drafts are
-labelled as drafts. While the page waits it shows which step is running. An
+labelled as drafts. While the page waits it shows which step is running.
+
+**Identification after the opt-in (tiered).** Retrieval decides first: similarity at or above the threshold (0.95,
+plus the margin) is a confirmed match and the model is asked nothing about identity. Otherwise the model gets one
+small extra request before the analysis (`iconography.identify_unmatched`: separate system prompt `ID_SYSTEM`,
+structured output with the JSON schema `ID_SCHEMA`: candidate, artist, title, date, confidence, reasoning; at most
+`ID_MAX_TOKENS = 300` output tokens, thinking off, same image and prompt-cache breakpoint). Index neighbours with
+similarity from `CANDIDATE_MIN = 0.80` up to the threshold are listed in it as numbered candidates, by artist, title,
+date and similarity (the index holds no images, so no thumbnails); below 0.80 there are no candidates. The model
+either confirms one candidate or, if none is the same work, names the artwork it recognises. Only a `"high"`
+confidence answer is used:
+
+| outcome | Level 2 identification line | sources |
+|---|---|---|
+| confirmed match (≥ threshold) | "Identified as: … (similarity …)" | the index work's (WikiArt, Wikidata, …) |
+| candidate confirmed by the model | "Identified by AI among the closest index matches: …" with its similarity and the model's reasons | the index work's |
+| named by the model, found in Wikidata | "Identified by AI, then checked against Wikidata: …" with the Wikidata item | Wikidata (title search `wbsearchentities`, kept only if a creator P170 shares a name word with the artist, nearest inception year first), Wikipedia, Iconclass, museum |
+| named by the model, not in Wikidata | "Identified by AI, not verified: …"; the prompt tells the model that no document confirms it | none (Level 1 only) |
+| nothing identified (or not opted in) | "Artwork not recognised", the 3 most similar works, possible subjects (CLIP, not verified) | the attribute-based hypotheses below |
+
+The analysis prompt for an AI-identified work says how it was identified (`ID_NOTE`); for an index match it is
+unchanged. If the identification request fails (rate limit, billing, …) the analysis is not requested and the note
+says why. Identifications are cached like answers (image SHA-256, model, `ID_VERSION`, a hash of the prompt with
+candidates and language; at most 256, memory only). Example: Michelangelo's *The Creation of Adam* (the fresco panel)
+is not among the 94 Michelangelo works in the index; a cropped web copy scores 0.841 against *Creation of the Sun and
+Moon*, 0.838 against *God Dividing Land and Water* and 0.826 against Correggio's *Vision of St John in Patmos*, so
+these three are candidates. Checked 2026-12-18 on :8501 (English and Chinese): Haiku rejected all three, named the
+work (about 170 output tokens), and Wikidata confirmed it (Q500242), so Level 2/3 cite its Wikidata, Iconclass
+(71A311) and Wikipedia records and Level 3 asks the biblical questions. An
 unrecognised image gets only attribute-based hypotheses labelled "unconfirmed", and no Level 3 draft. The answer is
 not part of the JSON download. The privacy notices (upload box, About page, the box itself) name the provider
 actually configured.

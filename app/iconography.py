@@ -43,6 +43,7 @@ opt-in box.
 from __future__ import annotations
 
 import base64
+import copy
 import hashlib
 import io
 import json
@@ -120,6 +121,9 @@ THINKING = {"type": "disabled"}  # no thinking tokens, so all MAX_OUTPUT_TOKENS 
 #                                  at its default effort, medium)
 IMAGE_MAX_PX = 1024        # the image sent is downscaled to fit this square (fewer image tokens)
 MAX_RETRIES = 1            # the SDK's own retries (429, 5xx, 529 overloaded, connection), with backoff
+CANDIDATE_MIN = 0.80       # no confirmed match: index works at least this similar are candidates for the AI model
+ID_MAX_TOKENS = 300        # the identification answer (JSON) is short
+ID_VERSION = "2026-12-18.1"  # bump when ID_SYSTEM, ID_TASK or ID_SCHEMA change: cached identifications are not reused
 PROMPT_VERSION = "2026-12-08.1"  # bump when SYSTEM, the task texts or parsing change: old cached answers are not reused
 ANSWER_CACHE_MAX = 256           # model answers kept in memory (this process only; never written to disk)
 SOURCE_CACHE_MAX = 256           # complete source lookups kept in memory, per artwork (same rules as the answers)
@@ -129,8 +133,9 @@ WIKIDATA_TIMEOUT = 20      # the SPARQL endpoint often needs 5-10 s for the firs
 WIKIDATA_RETRY_WAIT = 1.0  # seconds before the one retry of a failed Wikidata query
 YEAR_TOLERANCE = 5         # a title shared by several of the artist's works: the work whose inception year is nearest
 #                            to the slug's year, if within this many years and unique
-USER_AGENT = "ArtFAE-Net-demo/1.5 (research prototype; iconological reading)"
+USER_AGENT = "ArtFAE-Net-demo/1.6 (research prototype; iconological reading)"
 WIKIDATA_SPARQL = "https://query.wikidata.org/sparql"
+WIKIDATA_API = "https://www.wikidata.org/w/api.php"  # wbsearchentities: an AI-identified work by its title
 WIKIPEDIA_SUMMARY = "https://en.wikipedia.org/api/rest_v1/page/summary/"
 MUSEUMS = {  # Wikidata collection QID -> (name, how the object is found)
     "Q160236": "The Metropolitan Museum of Art",
@@ -350,6 +355,7 @@ class Source:
 class Sources:
     items: list = field(default_factory=list)
     failed: list = field(default_factory=list)  # names of sources that could not be reached
+    qid: str | None = None  # the artwork's Wikidata item, when found (an AI identification is "checked" only then)
 
 
 def http_get(url: str, params: dict | None = None):
@@ -448,6 +454,48 @@ def wikidata_link(art: dict, get) -> tuple[str | None, str | None]:
     near = {q: d for q, d in dist.items() if d <= YEAR_TOLERANCE}
     best = [q for q, d in near.items() if d == min(near.values())] if near else []
     return (best[0] if len(best) == 1 else None), artist
+
+
+def _plain(s: str) -> str:
+    """Lower case, accents removed: "Buonarroti", "Michelangelo" -> comparable words."""
+    import unicodedata
+    return "".join(c for c in unicodedata.normalize("NFKD", s.lower()) if not unicodedata.combining(c))
+
+
+def _name_words(s: str) -> set:
+    return {w for w in re.findall(r"[a-z]+", _plain(s)) if len(w) >= 4}
+
+
+def wikidata_search(art: dict, get) -> tuple[str | None, str | None]:
+    """(artwork QID, artist QID) for a work identified by the AI model (no WikiArt ID): Wikidata items whose label or
+    alias matches the title (wbsearchentities, best first), kept only if their creator (P170) shares a name word with
+    the artist ("Michelangelo" = "Michelangelo Buonarroti"); when the date gives a year and several remain, the one
+    whose inception is nearest. None when nothing matches: the identification is then not verified."""
+    title, artist = (art.get("title") or "").strip(), (art.get("artist") or "").strip()
+    if not title or not _name_words(artist):
+        return None, None
+    hits = get(WIKIDATA_API, {"action": "wbsearchentities", "search": title, "language": "en", "uselang": "en",
+                              "type": "item", "limit": 10, "format": "json"}).get("search", [])
+    ids = [h["id"] for h in hits if re.fullmatch(r"Q[1-9]\d*", h.get("id", ""))]
+    if not ids:
+        return None, None
+    rows = _sparql(f'''SELECT ?i ?c ?cl (YEAR(?d) AS ?y) WHERE {{ VALUES ?i {{ {" ".join("wd:" + q for q in ids)} }}
+        ?i wdt:P170 ?c . ?c rdfs:label ?cl . FILTER(LANG(?cl) = "en") OPTIONAL {{ ?i wdt:P571 ?d }} }}''', get)
+    want = _name_words(artist)
+    ok: dict = {}  # QID -> (artist QID, inception years)
+    for b in rows:
+        if want & _name_words(_val(b, "cl")):
+            q = _qid(_val(b, "i"))
+            ys = ok.setdefault(q, (_qid(_val(b, "c")), set()))[1]
+            ys.update({int(_val(b, "y"))} if re.fullmatch(r"-?\d+", _val(b, "y")) else set())
+    order = [q for q in ids if q in ok]  # wbsearchentities' order: the best title match first
+    if not order:
+        return None, None
+    m = re.search(r"\d{3,4}", art.get("year") or "")
+    if m and len(order) > 1:
+        y0 = int(m.group(0))
+        order.sort(key=lambda q: min((abs(y - y0) for y in ok[q][1]), default=9999))
+    return order[0], ok[order[0]][0]
 
 
 WIKIDATA_FIELDS = [("P180", "depicts"), ("P921", "main subject"), ("P1257", "Iconclass notation (depicts)"),
@@ -582,15 +630,21 @@ def _retry_wikidata(get):
 
 
 def gather_sources(art: dict, get=None) -> Sources:
-    """All the sources for a recognised artwork. Never raises; unreachable sources are listed in .failed."""
+    """All the sources for a recognised artwork (an index row, or a work the AI model identified: artist, title,
+    year, no artwork_id). Never raises; unreachable sources are listed in .failed."""
     get = _retry_wikidata(get or http_get)
-    out = Sources([wikiart_source(art)])
-    qid, artist_qid = _try(out.failed, "Wikidata", lambda: wikidata_link(art, get), (None, None))
+    if art.get("artwork_id"):  # a work in the index: its WikiArt entry, and Wikidata by its WikiArt ID or title
+        out = Sources([wikiart_source(art)])
+        qid, artist_qid = _try(out.failed, "Wikidata", lambda: wikidata_link(art, get), (None, None))
+    else:  # identified by the AI model (not in the index): Wikidata by title and artist only
+        out = Sources([])
+        qid, artist_qid = _try(out.failed, "Wikidata", lambda: wikidata_search(art, get), (None, None))
+    out.qid = qid
     links: dict = {}
     if qid:
         src, links = _try(out.failed, "Wikidata", lambda: wikidata_facts(qid, get), (None, {}))
         out.items += [src] if src else []
-        if links.get("wikiart") and "/" in links["wikiart"]:  # WikiArt's own artwork ID, as Wikidata records it
+        if art.get("artwork_id") and links.get("wikiart") and "/" in links["wikiart"]:  # WikiArt's own ID
             w = out.items[0]
             w.url = f"https://www.wikiart.org/en/{quote(links['wikiart'], safe='/')}"
             w.title = w.title.replace(" (artist page; the artwork's own page is not known)", "")
@@ -620,7 +674,7 @@ _SOURCES_LOCK = threading.Lock()
 def cached_sources(art: dict, get=None) -> Sources:
     """gather_sources(), remembered per artwork while every source answered; a lookup with a failure is not kept, so
     the next request tries again."""
-    key = art["artwork_id"]
+    key = art.get("artwork_id") or "ai:" + "|".join(_plain(art.get(k) or "") for k in ("artist", "title", "year"))
     with _SOURCES_LOCK:
         if key in _SOURCES:
             _SOURCES.move_to_end(key)
@@ -871,6 +925,15 @@ see with [image] and citing the Level 1 description [{n}] only for its measureme
 artist, patron, date or place.
 {lang}"""
 
+ID_NOTE = {  # build_prompt, for a work the AI model identified from the image (art["identified_by"])
+    "candidate": "This identification was made by an AI model, which confirmed from the image one of the image "
+                 "index's near matches; the index alone was not sure enough.",
+    "checked": "This identification was made by an AI model from the image and then found in Wikidata; it is not an "
+               "image index match.",
+    "unchecked": "This identification was made by an AI model from the image and could not be checked: no document "
+                 "confirms it. Say so at the start of Level 2, and state no fact that the documents do not give.",
+}
+
 LANG_NOTE = {"en": "Write in English.", "zh": "Write in Traditional Chinese as used in Taiwan (繁體中文)."}
 
 
@@ -917,6 +980,9 @@ def build_prompt(level1: str, sources: list, art: dict | None, lang: str) -> tup
     if art:
         who = f"{art['artist']}, {art['title']}" + (f" ({art['year']})" if art.get("year") else "")
         task = TASK_MATCHED.format(who=who, l2=L2, l3=L3, lang=LANG_NOTE[lang])
+        if art.get("identified_by"):  # not an image-index match: say how it was identified, and how sure that is
+            how = "candidate" if art["identified_by"] == "candidate" else "checked" if art.get("verified") else "unchecked"
+            task = ID_NOTE[how] + "\n" + task
     else:
         task = TASK_UNMATCHED.format(l2=L2, n=len(docs), lang=LANG_NOTE[lang])
     return f"Documents:\n\n{blocks}\n\nTask:\n{task}", docs
@@ -1146,9 +1212,10 @@ def _status_error(code, etype, ecode) -> str:
     return "api"
 
 
-def ask_claude(p: Provider, image: bytes, prompt: str, client_factory=None) -> tuple[str, str | None]:
-    """One Messages API request: SYSTEM, the JPEG (prompt-cache breakpoint) and the prompt. -> (text, error).
-    Never raises."""
+def ask_claude(p: Provider, image: bytes, prompt: str, client_factory=None, system: str = SYSTEM,
+               max_tokens: int = MAX_OUTPUT_TOKENS, output_config: dict | None = None) -> tuple[str, str | None]:
+    """One Messages API request: the system prompt, the JPEG (prompt-cache breakpoint) and the prompt; output_config
+    for a JSON schema (identify_unmatched). -> (text, error). Never raises."""
     try:
         import anthropic
     except ImportError:
@@ -1165,10 +1232,10 @@ def ask_claude(p: Provider, image: bytes, prompt: str, client_factory=None) -> t
                {"type": "text", "text": prompt}]
     try:
         client = (client_factory or _client)(p.key)
+        extra = {"output_config": output_config} if output_config else {}
         msg = client.messages.create(
-            model=p.model, max_tokens=MAX_OUTPUT_TOKENS, thinking=THINKING,
-            system=SYSTEM,
-            messages=[{"role": "user", "content": content}])
+            model=p.model, max_tokens=max_tokens, thinking=THINKING, system=system,
+            messages=[{"role": "user", "content": content}], **extra)
     except anthropic.APIStatusError as e:
         etype, ecode = getattr(e, "type", None), getattr(e, "error_code", None)
         LOG.warning("Claude %s request failed: HTTP %s %s%s (request %s)", p.model, e.status_code, etype or "",
@@ -1253,3 +1320,141 @@ def analyse(img, level1: str, sources: list, art: dict | None, lang: str, prov: 
     if art is None:  # unmatched: hypotheses only, never a Level 3 draft
         l3 = []
     return Analysis(level2=l2, level3=l3, unconfirmed=art is None, provider=prov.name, error=err), docs
+
+
+# --- Identification of an artwork the image index did not confirm ------------------------------------------------
+# One small structured-output request before the Level 2/3 analysis, only after the viewer's opt-in: the index's
+# near matches (CANDIDATE_MIN <= similarity < the threshold) are offered by title (the index holds no images), and the
+# model either confirms one of them or names the work itself. Only a "high" confidence answer is used; a work it names
+# itself is then looked up in Wikidata by title and artist (gather_sources), and shown as unverified if not found.
+
+ID_SYSTEM = """You identify artworks from images for an art-history teaching app. You receive one image and, \
+possibly, a numbered list of candidate artworks that an image-similarity search found; similar-looking candidates \
+are often a different work by the same artist, a copy or a work with a similar composition, so check each one \
+against what the image actually shows. Answer only with the JSON object asked for.
+- candidate: the number of the candidate that is this very artwork (the same composition and figures, possibly \
+cropped or photographed differently), or 0 if none is.
+- artist, title, date: the artwork's artist, its usual English title and its date, copied from the candidate when \
+one matches; otherwise the work as you recognise it from the image. Empty strings if you do not recognise it. Name \
+the specific work, never a whole cycle or building, for example a single panel of a ceiling fresco by that panel's \
+own title.
+- confidence: "high" only when you are sure of this specific artwork; "medium" when it is probably this work or \
+another version of it; "low" when you are guessing or do not recognise it.
+- reasoning: one or two short sentences on the visible features that decided it."""
+
+ID_TASK = """{cands}
+Identify the artwork in the image. Write the reasoning {lang_short}; keep artist and title in English."""
+
+ID_LANG = {"en": "in English", "zh": "in Traditional Chinese as used in Taiwan (繁體中文)"}
+
+ID_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "candidate": {"type": "integer"},
+        "artist": {"type": "string"},
+        "title": {"type": "string"},
+        "date": {"type": "string"},
+        "confidence": {"type": "string", "enum": ["high", "medium", "low"]},
+        "reasoning": {"type": "string"},
+    },
+    "required": ["candidate", "artist", "title", "date", "confidence", "reasoning"],
+    "additionalProperties": False,
+}
+
+
+@dataclass
+class AiIdent:
+    """The identification step's outcome. via: "candidate" (the model confirmed an index near match), "ai" (it named
+    the work itself; art has no artwork_id) or "" (nothing identified, or the step failed: error)."""
+    via: str = ""
+    art: dict | None = None
+    confidence: str = ""
+    reasoning: str = ""
+    candidate_score: float | None = None  # via "candidate": that work's image similarity
+    error: str | None = None              # as Analysis.error
+    detail: str = ""
+
+
+def candidates(ident: dict) -> list:
+    """The index's near matches for an image it did not confirm: neighbours with similarity >= CANDIDATE_MIN, most
+    similar first. Empty for a confirmed match (>= the threshold) and when nothing comes close (< CANDIDATE_MIN)."""
+    if not ident or ident.get("recognised"):
+        return []
+    return [n for n in ident.get("neighbours") or [] if (n.get("score") or 0.0) >= CANDIDATE_MIN]
+
+
+def id_prompt(cands: list, lang: str) -> str:
+    if cands:
+        lines = "\n".join(f"{i}. {c.get('artist', '')}, {c.get('title', '')}"
+                          + (f" ({c['year']})" if c.get("year") else "") + f" - image similarity {c['score']:.2f}"
+                          for i, c in enumerate(cands, 1))
+        head = "Candidates from the image-similarity search (none was similar enough to be confirmed):\n" + lines
+    else:
+        head = "Candidates: none (the image-similarity search found nothing close); answer with candidate 0."
+    return ID_TASK.format(cands=head, lang_short=ID_LANG.get(lang, ID_LANG["en"]))
+
+
+_IDENTS: "OrderedDict[tuple, AiIdent]" = OrderedDict()
+_IDENTS_LOCK = threading.Lock()
+
+
+def clear_ident_cache() -> None:
+    with _IDENTS_LOCK:
+        _IDENTS.clear()
+
+
+def _parse_ident(text: str, cands: list) -> AiIdent:
+    try:
+        d = json.loads(text)
+        assert isinstance(d, dict)
+    except (ValueError, AssertionError):
+        LOG.warning("identification: the answer was not valid JSON (%d characters)", len(text))
+        return AiIdent()
+    conf = d.get("confidence") if d.get("confidence") in ("high", "medium", "low") else "low"
+    out = AiIdent(confidence=conf, reasoning=str(d.get("reasoning") or "").strip())
+    if conf != "high":  # a probable or guessed identification is not used
+        return out
+    try:
+        k = int(d.get("candidate") or 0)
+    except (TypeError, ValueError):
+        k = 0
+    if 1 <= k <= len(cands):
+        c = dict(cands[k - 1])
+        out.via, out.candidate_score = "candidate", c.get("score")
+        out.art = {**c, "identified_by": "candidate", "verified": True}
+        return out
+    artist, title = str(d.get("artist") or "").strip(), str(d.get("title") or "").strip()
+    if artist and title:
+        out.via = "ai"
+        out.art = {"artist": artist, "title": title, "year": str(d.get("date") or "").strip(), "style": "",
+                   "identified_by": "ai", "verified": False}
+    return out
+
+
+def identify_unmatched(img, cands: list, lang: str, prov: Provider, client_factory=None,
+                       image_sha256: str | None = None) -> AiIdent:
+    """Ask the model which artwork the image shows: one of cands (index near matches) or one it recognises. One
+    structured-output request of at most ID_MAX_TOKENS, cached per image, candidates and language. Never raises.
+    The template provider identifies nothing."""
+    if prov.name == "template":
+        return AiIdent()
+    image = jpeg_bytes(img)
+    prompt = id_prompt(cands, lang)
+    key = (image_sha256 or hashlib.sha256(image).hexdigest(), prov.name, prov.model, ID_VERSION,
+           hashlib.sha256((ID_SYSTEM + "\n" + prompt).encode("utf-8")).hexdigest())
+    with _IDENTS_LOCK:
+        if key in _IDENTS:
+            _IDENTS.move_to_end(key)
+            return copy.deepcopy(_IDENTS[key])
+    _LAST_ERROR.detail = ""
+    text, err = ask_claude(prov, image, prompt, client_factory, system=ID_SYSTEM, max_tokens=ID_MAX_TOKENS,
+                           output_config={"format": {"type": "json_schema", "schema": ID_SCHEMA}})
+    if not text.strip() or err not in (None, "truncated"):
+        return AiIdent(error=err or "empty", detail=getattr(_LAST_ERROR, "detail", "") if err else "")
+    out = _parse_ident(text, cands)
+    LOG.info("identification: via=%s confidence=%s candidates=%d", out.via or "none", out.confidence, len(cands))
+    with _IDENTS_LOCK:
+        _IDENTS[key] = copy.deepcopy(out)
+        while len(_IDENTS) > ANSWER_CACHE_MAX:
+            _IDENTS.popitem(last=False)
+    return out
