@@ -11,6 +11,7 @@ results come from app/assets/precomputed/gallery.json (app/precompute_gallery.py
 are decoded in memory (core.load_upload); they are never written to disk, and file names are not logged.
 """
 import base64
+import copy
 import dataclasses
 import datetime
 import hashlib
@@ -85,9 +86,10 @@ M = ui.mode(getattr(st.context.theme, "type", None))
 # ---------------------------------------------------------------- cached resources
 @st.cache_resource(show_spinner=False)
 def engine():
-    if CLOUD_LIVE:  # ~1.5 GB: CLIP vision tower (fp32, CPU) + the 10 heads; shared by all sessions
-        return inf.load_engine(device="cpu", vision_only=True)
-    return inf.load_engine()
+    with icon.timed("engine_load", app_mode=APP_MODE):
+        if CLOUD_LIVE:  # ~1.5 GB: CLIP vision tower (fp32, CPU) + the 10 heads; shared by all sessions
+            return inf.load_engine(device="cpu", vision_only=True)
+        return inf.load_engine()
 
 
 @st.cache_data(show_spinner=False)
@@ -99,7 +101,10 @@ def assets():
 def analyse_bytes(data: bytes, mode: str, prior: bool, app_mode: str = APP_MODE) -> dict:  # app_mode: cache key
     if PRECOMPUTED and (GALLERY or precomputed.has(data)):
         return precomputed.result(data, mode=mode, prior_correction=prior)
-    return inf.predict(engine(), core.load_upload(data), mode=mode, prior_correction=prior)
+    r = inf.predict(engine(), core.load_upload(data), mode=mode, prior_correction=prior)
+    icon.TIMING.info("timing clip_embed %.2f s", r.get("seconds_encode", float("nan")))
+    icon.TIMING.info("timing heads %.2f s mode=%s", r["seconds"] - r.get("seconds_encode", 0.0), mode)
+    return r
 
 
 def needs_engine(data: bytes) -> bool:
@@ -159,6 +164,7 @@ INDEX_WAIT = 180  # seconds an upload waits for the index still being downloaded
 
 def _load_index(app_mode: str, mode: str):
     t = __import__("time").monotonic()
+    LOG.info("artwork index: loading started (app_mode=%s ICON_INDEX=%s)", app_mode, mode)
     try:
         idx = icon.index_for(app_mode, mode, clip=f"{inf.CLIP_MODEL}@{inf.CLIP_REVISION}")
     except Exception:  # noqa: BLE001  (never take the page down: no index means "not recognised")
@@ -186,13 +192,16 @@ def icon_index_job(app_mode: str, mode: str):  # the arguments are the cache key
 def icon_index(app_mode: str):
     """The artwork index, or None: then every upload is "not recognised". Full mode: app/assets/wikiart_index.npz
     (built locally) when present; cloud_live (Streamlit Cloud), or full mode without it: the compact Cloud index
-    from the Hugging Face dataset pinned in icon.CLOUD_INDEX (~171 MB file, ~190 MB in memory: float16 embeddings and
-    the metadata as one byte string). Gallery examples are known by their artwork ID and need no index."""
+    from the Hugging Face dataset pinned in icon.CLOUD_INDEX (~171 MB file; embeddings and metadata memory-mapped
+    from icon.index_cache_dir(), so the kernel can reclaim them). Gallery examples are known by their artwork ID and need no index."""
     job = icon_index_job(app_mode, ICON_INDEX)
     if job is None:
         return None
-    try:
-        return job.result(timeout=INDEX_WAIT)
+    if job.done():
+        return job.result()
+    try:  # only right after a (re)start: the download started at the first page view and is not finished yet
+        with icon.timed("index_wait"), st.spinner(tr("icon_index_loading")):
+            return job.result(timeout=INDEX_WAIT)
     except Exception:  # noqa: BLE001  (still downloading after INDEX_WAIT)
         LOG.warning("artwork index: not ready after %d s; this upload is not identified", INDEX_WAIT)
         return None
@@ -221,8 +230,10 @@ def example_by_sha() -> dict:
 
 def icon_sources(art: dict):
     """Sources for a recognised artwork: icon.cached_sources (memory, per artwork, complete lookups only, shared by
-    all sessions of this process). Called when Level 2 is shown (ICON_SOURCES, on by default)."""
-    return icon.cached_sources(art)
+    all sessions of this process). Called when Level 2 is shown (ICON_SOURCES, on by default). Timed: Wikidata,
+    WikiArt and Wikipedia requests (each also logged by host in icon.http_get); about 0 s when cached."""
+    with icon.timed("sources"):
+        return icon.cached_sources(art)
 
 
 def viewer_link(url: str):
@@ -529,7 +540,20 @@ def identify(data: bytes, r: dict, example) -> dict:
         example = EXAMPLES[example_by_sha()[sha]]
     if example is not None:
         return icon.known(example)
-    return icon.match(icon_index(APP_MODE), r.get("embedding"), ICON_THRESHOLD, ICON_MARGIN)
+    # Once per image in this session: the page calls this twice per run and Streamlit reruns on every click, and
+    # each match scans the whole index (117,712 rows). Not kept while the index is still loading.
+    memo = ss.setdefault("icon_ident", {})
+    k = (sha, ICON_THRESHOLD, ICON_MARGIN)
+    if k not in memo:
+        index = icon_index(APP_MODE)
+        with icon.timed("retrieval", n=len(index) if index is not None else 0):
+            out = icon.match(index, r.get("embedding"), ICON_THRESHOLD, ICON_MARGIN)
+        if index is None:
+            return out
+        while len(memo) >= 8:  # the last few images only
+            memo.pop(next(iter(memo)))
+        memo[k] = out
+    return copy.deepcopy(memo[k])  # callers may add fields (e.g. a Wikidata QID) to their copy
 
 
 def parts(ex):

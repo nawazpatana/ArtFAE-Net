@@ -142,6 +142,7 @@ def predict(engine: Engine, img: Image.Image, mode: str = "r1", prior_correction
         raise ValueError("the prior correction is only available for the R1 model")
     t0 = time.perf_counter()
     f = encode(engine, img)
+    t_encode = time.perf_counter() - t0  # CLIP + attributes; the rest is the 10 heads
     raw, probs, presence, maps = [], [], [], []
     for _, model, norm in engine.models[mode]:
         a = torch.from_numpy(normalize(f["attrs"][None], norm)).to(engine.device)
@@ -164,7 +165,7 @@ def predict(engine: Engine, img: Image.Image, mode: str = "r1", prior_correction
             "attrs": f["attrs"], "description": f["description"], "top": EMOTIONS[int(p.argmax())],
             "embedding": f["g"][0].cpu().numpy(),  # L2-normalised CLIP embedding: artwork identification (iconography)
             "mode": mode, "prior_correction": bool(prior_correction),
-            "seconds": time.perf_counter() - t0, "device": engine.device.type}
+            "seconds": time.perf_counter() - t0, "seconds_encode": t_encode, "device": engine.device.type}
 
 
 def predict_path(engine: Engine, path_or_file, **kw) -> dict:

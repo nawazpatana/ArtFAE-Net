@@ -149,6 +149,11 @@ if _warning and not os.environ.get("_ARTFAE_PYTHON_WARNED"):
     print(_warning, file=sys.stderr, flush=True)  # once per process, into the Cloud log
     os.environ["_ARTFAE_PYTHON_WARNED"] = "1"
 os.environ["APP_MODE"] = _mode
+# Hugging Face downloads without hf_xet (installed with huggingface_hub): on a cold start it kept about 380 MB more
+# resident after fetching CLIP and the index (peak 2,305 vs 1,923 MiB, 2026-12-18), too close to Cloud's ~2.7 GB.
+# Read once, when huggingface_hub is first imported (by the app, after this line). Set it to 0 in the app's
+# environment to use xet again.
+os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
 install_import_stamps()
 drop_stale_modules()
 try:

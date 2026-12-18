@@ -50,10 +50,12 @@ import json
 import logging
 import os
 import re
+import shutil
 import threading
 import time
 import zipfile
 from collections import OrderedDict
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
@@ -64,6 +66,19 @@ import core
 import i18n
 
 LOG = logging.getLogger("artfae.iconography")  # model errors: status, error type and request ID, never keys or prompts
+TIMING = logging.getLogger("artfae.timing")  # one INFO line per step: "timing <step> 1.23 s k=v"; never URLs or text
+
+
+@contextmanager
+def timed(step: str, **fields):
+    """Log how long a step took (server log only): the step name, seconds, and plain fields (host, model, sizes).
+    Callers must not pass URLs with queries, titles, file names, keys or prompts. Logged also when the step raises."""
+    t = time.perf_counter()
+    try:
+        yield
+    finally:
+        extra = "".join(f" {k}={v}" for k, v in fields.items())
+        TIMING.info("timing %s %.2f s%s", step, time.perf_counter() - t, extra)
 _LAST_ERROR = threading.local()  # per session thread: the last model error's status (e.g. "HTTP 404 NOT_FOUND")
 INDEX_FILE = core.ASSETS / "wikiart_index.npz"
 INDEX_49K_FILE = core.ASSETS / "wikiart_index.artemis49k.npz"  # backup of the 49,011-work index (Cloud used it until 1.13.0)
@@ -174,7 +189,7 @@ class Index:
     """Kept small, as cloud_live runs in about 2 GB: float16 embeddings (about 181 MB for 117,712 artworks) and the
     metadata as one UTF-8 blob of JSON lines, decoded one row at a time (fixed-width string arrays would add ~80 MB)."""
     embeddings: np.ndarray  # (N, 768) float16, L2-normalised; scored in float32 chunks
-    meta: bytes             # one JSON array per artwork, in `fields` order
+    meta: bytes | np.ndarray  # one JSON array per artwork, in `fields` order (bytes, or a memory-mapped uint8 array)
     offsets: np.ndarray     # (N + 1,) int64: row i is meta[offsets[i]:offsets[i + 1]]
     clip: str
     fields: tuple = META_FIELDS  # stored in the file since the Cloud index (older files: META_FIELDS)
@@ -184,7 +199,8 @@ class Index:
         return len(self.embeddings)
 
     def row(self, i: int, score: float | None = None) -> dict:
-        vals = json.loads(self.meta[self.offsets[i]:self.offsets[i + 1]])
+        m = self.meta[self.offsets[i]:self.offsets[i + 1]]
+        vals = json.loads(m if isinstance(m, bytes) else m.tobytes())
         return {**dict(zip(self.fields, vals)), "score": score}
 
     def artwork_ids(self) -> list:
@@ -209,17 +225,57 @@ def save_index(path, embeddings, rows, clip: str, built: str = "", fields: tuple
             z.writestr(info, b.getvalue())
 
 
-def load_index(path=INDEX_FILE, clip: str | None = None) -> Index | None:
-    """The artwork index, or None when it is missing, unreadable or from another CLIP (clip: model@revision)."""
+def index_cache_dir() -> Path:
+    """Where the Cloud index's arrays are unpacked for memory-mapping: ICON_INDEX_CACHE, else ~/.cache/artfae-index
+    (outside the repository; on Streamlit Cloud next to the Hugging Face cache)."""
+    return Path(os.environ.get("ICON_INDEX_CACHE") or Path.home() / ".cache" / "artfae-index")
+
+
+def _mapped_member(npz, name: str, directory: Path, key: str) -> np.ndarray:
+    """One array of an index file, read-only and memory-mapped: the zip member (a plain .npy) is streamed once to
+    <directory>/<key>.<name>.npy (zipfile checks its CRC; written to a temporary name, then renamed), and reused while
+    its size matches. key: the index file's SHA-256, so another file never reuses it. The pages are file-backed:
+    the kernel can drop them under memory pressure instead of the process being killed."""
+    dst = Path(directory) / f"{key}.{name}.npy"
+    with zipfile.ZipFile(npz) as zf:
+        info = zf.getinfo(f"{name}.npy")
+        if not (dst.is_file() and dst.stat().st_size == info.file_size):
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            tmp = dst.with_name(f"{dst.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+            try:
+                with zf.open(info) as src, open(tmp, "wb") as out:
+                    shutil.copyfileobj(src, out, 1 << 20)
+                os.replace(tmp, dst)
+            finally:
+                tmp.unlink(missing_ok=True)
+    return np.load(dst, mmap_mode="r", allow_pickle=False)
+
+
+def load_index(path=INDEX_FILE, clip: str | None = None, mmap_key: str | None = None) -> Index | None:
+    """The artwork index, or None when it is missing, unreadable or from another CLIP (clip: model@revision).
+    mmap_key (the file's SHA-256): embeddings and metadata memory-mapped from index_cache_dir() instead of copied
+    into memory (falls back to memory when that folder cannot be written)."""
     try:
         with np.load(Path(path), allow_pickle=False) as z:
-            idx = Index(np.asarray(z["embeddings"], np.float16), z["meta"].tobytes(),
-                        np.asarray(z["offsets"], np.int64), str(z["clip"]),
+            stored_clip = str(z["clip"])
+            if clip is not None and stored_clip != clip:
+                return None
+            emb = meta = None
+            if mmap_key:
+                try:
+                    emb = _mapped_member(path, "embeddings", index_cache_dir(), mmap_key)
+                    meta = _mapped_member(path, "meta", index_cache_dir(), mmap_key)
+                except OSError as e:
+                    LOG.warning("artwork index: not memory-mapped (%s); loaded into memory", type(e).__name__)
+                    emb = meta = None
+            if emb is None:
+                emb, meta = np.asarray(z["embeddings"], np.float16), z["meta"].tobytes()
+            idx = Index(emb, meta, np.asarray(z["offsets"], np.int64), stored_clip,
                         tuple(str(f) for f in z["fields"]) if "fields" in z.files else META_FIELDS,
                         str(z["built"]) if "built" in z.files else "")
     except Exception:  # noqa: BLE001  (missing file, truncated download, old format: all mean "no index")
         return None
-    if clip is not None and idx.clip != clip:
+    if idx.embeddings.dtype != np.float16:
         return None
     if idx.embeddings.ndim != 2 or len(idx.offsets) != len(idx.embeddings) + 1:
         return None
@@ -242,16 +298,19 @@ def fetch_cloud_index(clip: str | None = None, spec: dict = CLOUD_INDEX, path=No
         if path is None:
             from huggingface_hub import hf_hub_download
             token = os.environ.get("HF_TOKEN") or None  # not needed: the dataset is public
-            path = hf_hub_download(spec["repo"], spec["file"], repo_type="dataset", revision=spec["revision"],
-                                   token=token)
-        sha = file_sha256(path)
+            with timed("index_download", file=spec["file"]):  # a no-op when it is in the Hugging Face cache
+                path = hf_hub_download(spec["repo"], spec["file"], repo_type="dataset", revision=spec["revision"],
+                                       token=token)
+        with timed("index_sha256"):
+            sha = file_sha256(path)
     except Exception as e:  # noqa: BLE001  (offline, hub down, unknown revision)
         LOG.warning("cloud index: download failed (%s: %s)", type(e).__name__, str(e)[:200])
         return None
     if sha != spec["sha256"]:
         LOG.warning("cloud index: SHA-256 %s does not match the pinned %s; not used", sha, spec["sha256"])
         return None
-    idx = load_index(path, clip)
+    with timed("index_load", mmap=True):
+        idx = load_index(path, clip, mmap_key=sha)
     if idx is None:
         LOG.warning("cloud index: %s could not be read or is for another CLIP model", spec["file"])
     return idx
@@ -403,10 +462,11 @@ class Sources:
 def http_get(url: str, params: dict | None = None):
     """GET -> parsed JSON. Raises on any network, HTTP or decoding error. Monkeypatched in the tests."""
     import requests
-    r = requests.get(url, params=params, timeout=WIKIDATA_TIMEOUT if url.startswith(WIKIDATA_SPARQL) else TIMEOUT,
-                     headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
-    r.raise_for_status()
-    return r.json()
+    with timed("http", host=urlsplit(url).hostname or "?"):
+        r = requests.get(url, params=params, timeout=WIKIDATA_TIMEOUT if url.startswith(WIKIDATA_SPARQL) else TIMEOUT,
+                         headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
+        r.raise_for_status()
+        return r.json()
 
 
 def slugs(artwork_id: str) -> tuple[str, str]:
@@ -1405,9 +1465,10 @@ def ask_claude(p: Provider, image: bytes, prompt: str, client_factory=None, syst
     try:
         client = (client_factory or _client)(p.key)
         extra = {"output_config": output_config} if output_config else {}
-        msg = client.messages.create(
-            model=p.model, max_tokens=max_tokens, thinking=THINKING, system=system,
-            messages=[{"role": "user", "content": content}], **extra)
+        with timed("claude", model=p.model, kind="identify" if output_config else "analysis"):
+            msg = client.messages.create(
+                model=p.model, max_tokens=max_tokens, thinking=THINKING, system=system,
+                messages=[{"role": "user", "content": content}], **extra)
     except anthropic.APIStatusError as e:
         etype, ecode = getattr(e, "type", None), getattr(e, "error_code", None)
         LOG.warning("Claude %s request failed: HTTP %s %s%s (request %s)", p.model, e.status_code, etype or "",
@@ -1904,8 +1965,9 @@ class LinkResult:
 def http_get_text(url: str, max_bytes: int = 400_000) -> str:
     """GET -> text (an HTML page), at most max_bytes. Raises on any network or HTTP error. Monkeypatched in the tests."""
     import requests
-    with requests.get(url, timeout=TIMEOUT, stream=True, allow_redirects=False,
-                      headers={"User-Agent": USER_AGENT, "Accept": "text/html"}) as r:
+    with timed("http", host=urlsplit(url).hostname or "?"), \
+            requests.get(url, timeout=TIMEOUT, stream=True, allow_redirects=False,
+                         headers={"User-Agent": USER_AGENT, "Accept": "text/html"}) as r:
         r.raise_for_status()
         raw = r.raw.read(max_bytes, decode_content=True)
     return raw.decode(r.encoding or "utf-8", errors="replace")

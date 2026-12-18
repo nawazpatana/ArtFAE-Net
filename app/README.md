@@ -309,7 +309,34 @@ WikiArt works, with their similarity and links, are listed under "How this was f
 (not this artwork)" (1.10.0): they are never looked up, cited or called sources. Peak RSS of `cloud_live` with the index, three uploads in a
 row: 1923-1944 MB with the CPU torch wheel Cloud installs and the 117,712-work index (1790-1815 MB with the 49k index,
 1710-1765 MB without one; Cloud's limit is about 2.7 GB; `tests/test_cloud_live.py` checks < 2000 MB, so a much
-larger index would need that limit revisited). `gallery` mode (no torch) loads no index.
+larger index would need that limit revisited).
+
+**Cold start on Cloud (1.13.1).** After 1.13.0 uploads failed on Cloud and the page was slow. Measured locally in
+the Cloud venv (CPU torch, empty Hugging Face cache, page + 3 uploads, 2026-12-18), the first start, which downloads
+CLIP (1.6 GB) and the index, peaked at 2,630 MiB, about 135 MiB under Cloud's ~2,765 MiB: `hf_xet` (installed with
+`huggingface_hub`) kept about 380-440 MiB resident after the downloads. With the files already cached the peak was
+1,940 MiB. 1.13.1:
+
+| Cold start (page + 3 uploads) | Peak RSS |
+| --- | --- |
+| 1.13.0: hf_xet, index in memory | 2,630 MiB |
+| hf_xet, index memory-mapped | 2,419 MiB |
+| **1.13.1: no hf_xet, index memory-mapped** | **1,984 MiB** |
+
+* `streamlit_cloud/streamlit_app.py` sets `HF_HUB_DISABLE_XET=1` (unless the environment sets it) before the app
+  imports `huggingface_hub`; the plain download was as fast (4.4-6 s for the index here).
+* The index's embeddings and metadata are memory-mapped (`icon.load_index(..., mmap_key=sha256)`): after the
+  SHA-256 check they are streamed out of the npz once into `~/.cache/artfae-index/` (`ICON_INDEX_CACHE`; 208 MB,
+  reused after a restart in the same container), so they are file-backed pages the kernel can drop under pressure.
+  If that folder cannot be written, the index is loaded into memory as before.
+* The index is loaded once per server process (`st.cache_resource`), in a background thread started at the first
+  page view, never in an upload; an upload that arrives before it is ready shows "Loading the artwork index…"
+  (at most 180 s).
+* The match of an upload against the index runs once per image per session; before, it ran twice per Streamlit
+  run, on every click (0.1-0.4 s per scan of 117,712 rows here; slower on Cloud's shared CPUs).
+* Every step logs its duration to the server log as `artfae.timing: timing <step> <s> s ...`: `index_download`,
+  `index_sha256`, `index_load`, `index_wait`, `engine_load`, `clip_embed`, `heads`, `retrieval`, `sources`, `http`
+  (per request, host only), `claude` (model, identify/analysis). No URLs, queries, titles or prompts. `gallery` mode (no torch) loads no index.
 
 Which index the app uses is set by `ICON_INDEX` (environment variable or Streamlit secret): `auto` (default: the
 local file in `full` mode, falling back to Hugging Face; Hugging Face in `cloud_live`), `local`, `hub` (with
