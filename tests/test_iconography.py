@@ -621,11 +621,14 @@ def test_real_sdk_billing_error_page_shows_reason_and_template(gallery_app, monk
     assert not at.exception, at.exception
     html = html_of(at)
     assert len(seen) == 1
-    assert escape(i18n.t(lang, "icon_ai_billing")) in html and escape(i18n.t(lang, "icon_tpl_h")) in html
-    assert escape(i18n.t(lang, "icon_ai_detail", detail="HTTP 402 billing_error")) in html  # the status, no key
+    level2 = next(m.value for m in at.markdown if '<div class="af-summary">' in m.value)
+    assert escape(i18n.t(lang, "icon_ai_billing")) in level2
+    detail = escape(i18n.t(lang, "icon_ai_detail", detail="HTTP 402 billing_error"))
+    how = next(e for e in at.expander if e.label == i18n.t(lang, "icon_how_h"))
+    assert detail not in level2 and detail in " ".join(m.value for m in how.markdown)  # the status, no key
     assert "dummy" not in html
-    assert f"<b>{escape(i18n.t(lang, 'icon_f_depicts'))}</b>: Paul Alexandre" in html
-    assert escape(i18n.t(lang, "icon_tpl_l3_none")) in html and escape(i18n.t(lang, "icon_ai_l3")) not in html
+    assert escape(i18n.t(lang, "icon_s_depicts", v="Paul Alexandre")) in level2
+    assert escape(i18n.t(lang, "icon_ai_l3_by")) not in html
 
 
 # ---- [image] marker and the post-checks
@@ -1251,17 +1254,18 @@ def test_claude_opt_in_shows_cited_levels_2_and_3_above_the_own_box(gallery_app,
     ai_box(at)[0].check().run()
     assert not at.exception, at.exception
     html = html_of(at)
-    assert escape(i18n.t(lang, "icon_ai_l2", provider=provider_name())) in html
-    assert escape(i18n.t(lang, "icon_ai_l3")) in html
+    assert escape(i18n.t(lang, "icon_ai_l2_by")) in html and escape(i18n.t(lang, "icon_ai_l3_by")) in html
+    assert escape(i18n.t(lang, "icon_how_model", provider=provider_name())) in html  # the model: "How this was found"
+    assert escape(i18n.t(lang, "icon_badge_matched")) in html
     assert "The sitter is Paul Alexandre,<sup>" in html and "Painted in 1909.<sup>" in html
     assert 'href="https://www.wikiart.org/en/amedeo-modigliani/portrait-of-paul-alexandre-1909"' in html
     assert 'href="https://www.wikidata.org/wiki/Q139401816"' in html
-    assert ">[1]</a></sup>" in html and ">[2]</a></sup>" in html and "[9]" not in html
+    assert ">1</a></sup>" in html and ">2</a></sup>" in html and "[9]" not in html  # small numbers, no brackets
     assert escape(i18n.t(lang, "icon_sources_h")) in html
     assert escape(i18n.t(lang, "icon_ai_uncited")) in html  # "He wears a dark suit [9]": no such document
     assert escape(i18n.t(lang, "icon_l2_note")) in html  # the example's own metadata stays
     assert at.text_area[0].label == i18n.t(lang, "icon_l3_box")
-    assert html.index(escape(i18n.t(lang, "icon_ai_l3"))) < html.index(escape(i18n.t(lang, "icon_l3_private")))
+    assert html.index(escape(i18n.t(lang, "icon_ai_l3_by"))) < html.index(escape(i18n.t(lang, "icon_l3_private")))
     assert len(claude.requests) == 1 and claude.keys == ["test-key"]
     assert ("繁體中文" in prompt_of(claude.requests[0])) == (lang == "zh")
     # the image was sent: the page must not say it stayed on the server
@@ -1293,8 +1297,9 @@ def test_page_shows_seen_in_the_image_emotion_note_and_progress(gallery_app, cla
     ai_box(at)[0].check().run()
     assert not at.exception, at.exception
     html = html_of(at)
-    seen = f'<sup class="af-seen" title="{escape(i18n.t(lang, "icon_seen_x"))}">{escape(i18n.t(lang, "icon_seen"))}</sup>'
-    assert "He sits with folded hands." + seen in html  # [image]: a label, not a link, and not grey
+    seen = f'<sup class="af-seen" title="{escape(i18n.t(lang, "icon_seen_x"))}">*</sup>'
+    assert "He sits with folded hands." + seen in html  # [image]: a small "*", not a link, and not grey
+    assert escape(i18n.t(lang, "icon_seen_note")) in html  # explained once, under the paragraph
     assert escape(i18n.t(lang, "icon_flag_emotion")) in html
     assert f'<span class="af-uncited" title="{escape(i18n.t(lang, "icon_named_x"))}"> Saint Paul looks on.</span>' in html
     prompt = prompt_of(claude.requests[0])
@@ -1319,19 +1324,26 @@ def test_template_level2_page_cites_every_sentence_and_shows_guided_questions(ga
     assert escape(i18n.t(lang, "icon_subj_h")) not in html  # possible subjects: uploads only
     assert escape(i18n.t(lang, "icon_ai_x_template")) in html  # what is looked up, and that the image is not sent
     assert claude.requests == [] and claude.keys == []
-    assert escape(i18n.t(lang, "icon_l2_src_h")) in html
+    assert escape(i18n.t(lang, "icon_how_nomodel")) in html
     depicts = escape(i18n.t(lang, "icon_s_depicts", v="Paul Alexandre"))
     assert depicts + '<sup><a href="https://www.wikidata.org/wiki/Q139401816"' in html
     wiki = escape(i18n.t(lang, "icon_s_summary", v="Portrait of Paul Alexandre is described here."))
     assert wiki + '<sup><a href="https://en.wikipedia.org/wiki/Portrait_of_Paul_Alexandre"' in html
-    assert escape(i18n.t(lang, "icon_s_museum_subjects", museum="The Metropolitan Museum of Art", v="Portraits")) in html
+    # five sentences at most for ordinary viewers: the sixth (the museum's subject terms) is left out
+    assert escape(i18n.t(lang, "icon_s_museum_subjects", museum="The Metropolitan Museum of Art", v="Portraits")) \
+        not in html
+    level2 = next(m.value for m in at.markdown if '<div class="af-summary">' in m.value)
+    assert level2.count("<sup>") == 5
     assert escape(i18n.t(lang, "icon_ai_uncited")) not in html  # every sentence cites its source
     assert escape(i18n.t(lang, "icon_sources_h")) in html
-    for k in ("icon_ai_l3", "icon_tpl_l3_none", "icon_tpl_h"):
+    for k in ("icon_ai_l3_by", "icon_ai_l2_by"):
         assert escape(i18n.t(lang, k)) not in html, k
     why = i18n.t(lang, "icon_q_basis_genre", genre=i18n.genre(lang, "portrait"))
     assert escape(i18n.t(lang, "icon_q_for", group=i18n.t(lang, "icon_qg_portrait")) + f" ({why})") in html
-    assert html.index(q1) < html.index(escape(i18n.t(lang, "icon_l3_private")))
+    assert html.index(escape(i18n.t(lang, "icon_l3_private"))) < html.index(q1)  # the own box first
+    ours = {e.label: e for e in at.expander if e.label in (i18n.t(lang, "icon_how_h"), i18n.t(lang, "icon_q_more"))}
+    assert len(ours) == 2 and not any(e.proto.expanded for e in ours.values())
+    assert q1 in " ".join(m.value for m in ours[i18n.t(lang, "icon_q_more")].markdown)
     assert at.text_area[0].label == i18n.t(lang, "icon_l3_box")
     assert [x.label for x in at.status] == [i18n.t(lang, "icon_prog_done")]
 
@@ -1351,8 +1363,8 @@ def test_api_errors_show_a_bilingual_note_and_the_sources_level2(gallery_app, cl
     ai_box(at)[0].check().run()
     assert not at.exception and not at.error, (at.exception, [e.value for e in at.error])
     html = html_of(at)
-    assert escape(i18n.t(lang, msg)) in html and escape(i18n.t(lang, "icon_tpl_h")) in html
-    assert f"<b>{escape(i18n.t(lang, 'icon_f_depicts'))}</b>: Paul Alexandre" in html
+    assert escape(i18n.t(lang, msg)) in html
+    assert escape(i18n.t(lang, "icon_s_depicts", v="Paul Alexandre")) in html  # the sources' Level 2 instead
     assert at.text_area[0].label == i18n.t(lang, "icon_l3_box")
 
 
@@ -1507,9 +1519,9 @@ def _full_mode_upload_checks(AppTest, sent, monkeypatch):
     assert all(len(str(p)) < 2000 for _, p in looked)  # queries, not image data
     assert escape(i18n.t("en", "icon_ai_x_template")) in html
     assert escape(i18n.t("en", "icon_not_recognised_tip")) not in html
-    # identified: the possible subjects (local CLIP zero-shot) sit in a collapsed expander under the Level 2 card,
-    # ranked, each with its Iconclass code (plain text), a "See examples" link and the raw CLIP similarity (no %)
-    exp = [e for e in at.expander if e.label == i18n.t("en", "icon_subj_h")]
+    # identified: the possible subjects (local CLIP zero-shot) sit in the collapsed "How this was found", ranked,
+    # each with its Iconclass code (plain text), a "See examples" link and the raw CLIP similarity (no %)
+    exp = [e for e in at.expander if e.label == i18n.t("en", "icon_how_h")]
     assert len(exp) == 1 and exp[0].proto.expanded is False
     inside = " ".join(m.value for m in exp[0].markdown)
     level2 = next(m.value for m in at.markdown if escape(i18n.t("en", "icon_l2_h")) in m.value)
@@ -1531,7 +1543,7 @@ def _full_mode_upload_checks(AppTest, sent, monkeypatch):
     rank = i18n.t("en", "icon_subj_rank", n=n, d="0.04")
     assert f'<p class="af-subj-rank" style="margin:.1rem 0">{escape(rank)}</p>' in inside
     assert "not a probability" in rank and "more than 0.04 below the best one are not shown" in rank
-    assert escape(i18n.t("en", "icon_q_h")) in html
+    assert any(e.label == i18n.t("en", "icon_q_more") for e in at.expander)  # the guided questions, collapsed
     assert "Historical persons (portraits)" in [i[1] for i in items]  # a portrait
     looked.clear()
     noise = Image.fromarray(np.random.default_rng(0).integers(0, 255, (300, 400, 3), dtype=np.uint8))
@@ -1540,17 +1552,21 @@ def _full_mode_upload_checks(AppTest, sent, monkeypatch):
     at.get("file_uploader")[0].set_value(("noise.png", b.getvalue(), "image/png")).run()
     assert not at.exception and not at.error, (at.exception, [e.value for e in at.error])
     html = html_of(at)
-    for k in ("icon_not_recognised", "icon_not_recognised_tip"):  # the tip comes with an index only
-        assert escape(i18n.t("en", k)) in html, k
-    # not identified: the possible subjects are in the Level 2 card itself, not in an expander
-    assert not [e for e in at.expander if e.label == i18n.t("en", "icon_subj_h")]
+    # not identified: "Artwork not recognised" once (the card), one sentence, the photo tip, at most 2 possible
+    # subjects in words; their scores, the long tip and the 3 most similar works are under "How this was found"
+    assert html.count(escape(i18n.t("en", "icon_not_recognised"))) == 1
     level2 = next(m.value for m in at.markdown if escape(i18n.t("en", "icon_l2_h")) in m.value)
-    assert escape(i18n.t("en", "icon_subj_h")) in level2 and "1. Possible subject (not verified): " in level2
+    for k in ("icon_badge_none", "icon_nr_line", "icon_nr_tip"):
+        assert escape(i18n.t("en", k)) in level2, k
+    subj = re.search(r"It may show (.+?) \(a guess from the picture, not checked\)\.", level2)
+    assert subj and 1 <= len(re.split(r",| or ", subj.group(1))) <= 2 and not re.search(r"\d", subj.group(1))
+    assert escape(i18n.t("en", "icon_subj_h")) not in level2 and "CLIP" not in level2
+    how = " ".join(m.value for e in at.expander if e.label == i18n.t("en", "icon_how_h") for m in e.markdown)
+    for k in ("icon_subj_h", "icon_not_recognised_tip"):
+        assert escape(i18n.t("en", k)) in how, k
+    assert "1. Possible subject (not verified): " in how and escape(i18n.t("en", "icon_sum_similar", k=3)) in how
     assert escape(i18n.t("en", "icon_no_index")) not in html and sent == []
-    # and, with no tickbox, the sources of the 3 most similar WikiArt works (titles and artists only)
-    assert escape(i18n.t("en", "icon_l2_similar_x", k=3)) in html and html.count("Similar artwork ") == 3
-    assert looked and all(u == icon.WIKIDATA_SPARQL for u, _ in looked) and sent == []
-    assert all(len(str(p)) < 2000 for _, p in looked)  # queries, not image data
+    assert looked == [] and sent == []  # nothing identified: no source lookups for the similar works
     at.radio(key="lang").set_value("zh").run()  # the same page in Traditional Chinese
     assert not at.exception, at.exception
     html = html_of(at)
@@ -1560,8 +1576,8 @@ def _full_mode_upload_checks(AppTest, sent, monkeypatch):
     assert zh and [z[0] for z in zh] == [str(k) for k in range(1, len(zh) + 1)], zh
     assert all(re.search(r"[\u4e00-\u9fff]", z[1]) for z in zh), zh
     assert all("zh-tw%2Czh-hant%2Czh-hk%2Cen" in z[2] for z in zh)  # Traditional Chinese labels in the grid
-    assert escape(i18n.t("zh", "icon_l2_similar_x", k=3)) in html and html.count("相似作品 ") == 3
-    assert escape(i18n.t("zh", "icon_q_h")) in html and escape(i18n.t("zh", "icon_subj_h")) in html
+    assert escape(i18n.t("zh", "icon_sum_similar", k=3)) in html and html.count(escape(i18n.t("zh", "icon_not_recognised"))) == 1
+    assert escape(i18n.t("zh", "icon_nr_line")) in html and escape(i18n.t("zh", "icon_subj_h")) in html
     assert escape(i18n.t("zh", "icon_subj_rank", n=len(SUBJECTS.rows), d="0.04")) in html and "並不是機率" in html
     assert "登入" not in html and "login" not in i18n.t("en", "icon_subj_x")
 

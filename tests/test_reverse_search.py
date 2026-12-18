@@ -21,8 +21,8 @@ sys.path.insert(0, str(ROOT / "tests"))
 import i18n  # noqa: E402
 import iconography as icon  # noqa: E402
 import ui  # noqa: E402
-from test_ai_identification import (ADAM, adam_web, id_json, image, level2, needs_clip, unmatched,  # noqa: E402,F401
-                                    upload_app)
+from test_ai_identification import (ADAM, adam_web, badge, how_of, id_json, image, level2, needs_clip,  # noqa: E402,F401
+                                    unmatched, upload_app)
 from test_iconography import ART, CLAUDE, FakeAnthropic, claude, no_real_network, prompt_of, tiny_index  # noqa: E402,F401
 
 SCHIELE_PAGE = "https://www.wikiart.org/en/egon-schiele/self-portrait-1910"
@@ -211,9 +211,11 @@ def test_app_wikiart_hit(upload_app, claude, lang):
     ident_req, analysis_req = claude.requests
     assert f"reverse image search: the image is on {SCHIELE_PAGE}" in prompt_of(ident_req)
     assert icon.ID_NOTE["web"] in prompt_of(analysis_req) and SCHIELE_PAGE in prompt_of(analysis_req)
-    html = level2(at)
-    assert escape(i18n.t(lang, "icon_ai_id_web", site="wikiart.org", who=who(SCHIELE))) in html
-    assert escape(i18n.t(lang, "icon_ai_id_web_page", site="wikiart.org")) in html  # not in Wikidata: the page
+    html, how = level2(at), how_of(at, lang)
+    assert badge(lang, "ai_unverified") in html  # Wikidata does not record it
+    assert f'<a href="{SCHIELE_PAGE}" target="_blank" rel="noopener">' in html  # the page: a numbered source
+    assert escape(i18n.t(lang, "icon_ai_id_web", site="wikiart.org", who=who(SCHIELE))) in how
+    assert escape(i18n.t(lang, "icon_ai_id_web_page", site="wikiart.org")) in how  # not in Wikidata: the page
     assert escape(i18n.t(lang, "icon_subj_h")) not in html
     rec = next(v for k, v in at.session_state._state.filtered_state.items() if k.startswith("icon_record_"))
     assert dict(rec.artwork)[i18n.t(lang, "dl_ident")] == i18n.t(lang, "icon_ai_id_web", site="wikiart.org",
@@ -227,18 +229,20 @@ def test_app_wikiart_hit_checked_in_wikidata(upload_app, claude):
     claude.id_text = id_json(1, "Michelangelo", "The Creation of Adam", "c. 1512", "high")
     at, _ = upload_app(unmatched(0.70), vision=vision(wd((page, "The Creation of Adam, 1510 - Michelangelo - "
                                                                 "WikiArt.org", True, []))))
-    html = level2(at)
-    assert escape(i18n.t("en", "icon_ai_id_web", site="wikiart.org", who=who(ADAM))) in html
-    assert escape(i18n.t("en", "icon_ai_id_web_wd", qid="Q500242")) in html
+    html, how = level2(at), how_of(at)
+    assert badge("en", "ai_checked") in html
+    assert escape(i18n.t("en", "icon_ai_id_web", site="wikiart.org", who=who(ADAM))) in how
+    assert escape(i18n.t("en", "icon_ai_id_web_wd", qid="Q500242")) in how
 
 
 @needs_clip
 def test_app_museum_hit(upload_app, claude):
     claude.id_text = id_json(1, "Egon Schiele", "Self-Portrait", "1910", "high")
     at, _ = upload_app(unmatched(0.754), vision=vision(wd((MET, "Self-Portrait | The Met", True, []))))
-    html = level2(at)
-    assert escape(i18n.t("en", "icon_ai_id_web", site="metmuseum.org", who=who(SCHIELE))) in html
-    assert escape(i18n.t("en", "icon_ai_id_web_x", url=MET, model=icon.CLAUDE_MODEL)) in html
+    how = how_of(at)
+    assert escape(i18n.t("en", "icon_ai_id_web", site="metmuseum.org", who=who(SCHIELE))) in how
+    assert escape(i18n.t("en", "icon_ai_id_web_x", url=MET, model=icon.CLAUDE_MODEL)) in how
+    assert f'<a href="{MET}" target="_blank" rel="noopener">' in level2(at)
     assert MET in prompt_of(claude.requests[1])  # the museum page is a document the analysis can cite
 
 
@@ -249,6 +253,7 @@ def test_app_no_hit_keeps_todays_behaviour(upload_app, claude):
     assert len(calls) == 1 and "Candidates: none" in prompt_of(claude.requests[0])
     html = level2(at)
     assert escape(i18n.t("en", "icon_not_recognised")) in html and "reverse image search" not in html.lower()
+    assert "reverse image search" not in how_of(at).lower()
 
 
 @needs_clip
@@ -260,8 +265,8 @@ def test_app_missing_key_makes_no_vision_request_and_keeps_the_old_wording(uploa
     box = " ".join(m.value for m in at.markdown)
     assert escape(i18n.t("en", "icon_ai_x_google")) not in box
     assert [c.label for c in at.checkbox if c.key.startswith("icon_ai_")] == \
-        [i18n.t("en", "icon_ai_opt_in", provider=f"Anthropic Claude, {icon.CLAUDE_MODEL}")]
-    assert len(claude.requests) == 2
+        [i18n.t("en", "icon_ai_opt_in")]
+    assert len(claude.requests) == 1  # the identification (nothing identified: no analysis)
 
 
 @needs_clip
@@ -271,14 +276,14 @@ def test_app_with_key_says_the_image_also_goes_to_google(upload_app, claude, lan
     page = " ".join(m.value for m in at.markdown)
     assert escape(i18n.t(lang, "icon_ai_x_google")) in page
     assert [c.label for c in at.checkbox if c.key.startswith("icon_ai_")] == \
-        [i18n.t(lang, "icon_ai_opt_in_google", provider=f"Anthropic Claude, {icon.CLAUDE_MODEL}")]
+        [i18n.t(lang, "icon_ai_opt_in_google")]
     assert escape(i18n.t(lang, "privacy_ai_google")) in page or i18n.t(lang, "privacy_ai_google") in page
 
 
 @needs_clip
 def test_app_vision_error_is_skipped_quietly(upload_app, claude):
     at, _ = upload_app(unmatched(0.84), vision=vision(status=403))
-    assert len(claude.requests) == 2  # identification and analysis as before
+    assert len(claude.requests) == 1  # the identification as before (nothing identified: no analysis)
     html = level2(at)
     assert "403" not in html and "PERMISSION_DENIED" not in html
     assert not at.warning and not at.error

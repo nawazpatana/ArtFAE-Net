@@ -140,9 +140,11 @@ def test_level3_shows_choices_other_box_and_the_interpretation_box(monkeypatch, 
     radio.set_value("other").run()
     other = at.text_input(key=f"icon_qo_{k}_portrait_2")
     assert other.label == i18n.t(lang, "icon_q_other_box")
-    assert at.text_area(key=f"icon_note_{k}").label == i18n.t(lang, "icon_l3_box")  # still under the questions
-    html = html_of(at)
-    assert html.index(escape(i18n.t(lang, "icon_q_portrait_3"))) < html.index(escape(i18n.t(lang, "icon_l3_private")))
+    assert at.text_area(key=f"icon_note_{k}").label == i18n.t(lang, "icon_l3_box")
+    html = html_of(at)  # the own box first, the guided questions collapsed under it
+    assert html.index(escape(i18n.t(lang, "icon_l3_private"))) < html.index(escape(i18n.t(lang, "icon_q_portrait_3")))
+    q = next(e for e in at.expander if e.label == i18n.t(lang, "icon_q_more"))
+    assert q.proto.expanded is False and escape(i18n.t(lang, "icon_q_portrait_3")) in " ".join(x.value for x in q.markdown)
 
 
 # ================================================================ the download
@@ -233,16 +235,16 @@ def test_nothing_is_stored_note_stays(monkeypatch, lang):
 
 # ================================================================ Level 2: summary card first, sources collapsed
 @pytest.mark.parametrize("lang", LANGS)
-def test_level2_opens_with_a_plain_summary_card(monkeypatch, lang):
+def test_level2_opens_with_a_status_card(monkeypatch, lang):
+    """The top card: title, artist · date and one status badge, nothing else (no style chips, no summary line)."""
     at = open_example(monkeypatch, lang)
     m = core.load_json("examples/metadata.json")[EXAMPLES[EX]["file"]]
-    card = ui.summary_card(i18n.t(lang, "icon_sum_eyebrow"), m["title"], f'{m["artist"]} · {i18n.date(lang, m["date"])}',
-                           [i18n.style(lang, m["style"]), i18n.genre(lang, m["genre"])],
-                           interp.summary_line(lang, m["title"], m["artist"], m["date"], m["style"], m["genre"]))
+    card = ui.status_card(m["title"], f'{m["artist"]} · {i18n.date(lang, m["date"])}',
+                          i18n.t(lang, "icon_badge_matched"), "matched")
     html = html_of(at)
     assert card in html
     assert html.index(card) > html.index(escape(i18n.t(lang, "icon_l2_h")))
-    assert f'<span class="af-sumtag">{escape(i18n.style(lang, m["style"]))}</span>' in card
+    assert html.count('class="af-badge ') == 1 and 'class="af-sumtag"' not in html
     # the honesty notes stay, shorter, as small captions
     for k in ("icon_l2_note",):
         assert ui.caption(i18n.t(lang, k)) in html
@@ -260,7 +262,7 @@ def test_summary_line_in_both_languages():
 
 
 @pytest.mark.parametrize("lang", LANGS)
-def test_sources_are_collapsed_under_the_cited_sentences(monkeypatch, lang):
+def test_sources_are_a_short_numbered_list_under_the_sentences(monkeypatch, lang):
     from test_iconography import fake_web
     monkeypatch.setattr(icon, "http_get", fake_web([]))
     monkeypatch.setenv("ICON_SOURCES", "on")
@@ -268,10 +270,13 @@ def test_sources_are_collapsed_under_the_cited_sentences(monkeypatch, lang):
     html = html_of(at)
     depicts = escape(i18n.t(lang, "icon_s_depicts", v="Paul Alexandre"))
     assert depicts in html
-    m = re.search(r'<details class="af-details"><summary>([^<]+)</summary><ol class="af-sources">', html)
-    assert m and m.group(1) == escape(i18n.t(lang, "icon_sources_n", n=html[m.end():].split("</ol>")[0].count("<li>")))
-    assert html.index(depicts) < m.start()  # sentences first, sources (collapsed) below
-    assert " open" not in html[m.start():m.start() + 30]
+    m = re.search(r'<div class="af-srch">([^<]+)</div><ol class="af-srclist">(.*?)</ol>', html)
+    assert m and m.group(1) == escape(i18n.t(lang, "icon_sources_h"))
+    numbers = [int(n) for n in re.findall(r'<li value="(\d+)">', m.group(2))]
+    assert numbers == list(range(1, len(numbers) + 1)) and 2 <= len(numbers) <= 6
+    cited = {int(n) for n in re.findall(r'<sup>(?:<a [^>]+>(\d+)</a>,?)+</sup>', html[:m.start()])}
+    assert cited <= set(numbers)  # every superscript number is in the list
+    assert html.index(depicts) < m.start()  # sentences first, then their sources
     rec = at.session_state[f"icon_record_{key_of(EX)}"]
     assert rec.facts and any("Paul Alexandre" in s for _, lines in rec.facts for s in lines)
     assert "https://www.wikidata.org/wiki/Q139401816" in {u for _, u in rec.sources}

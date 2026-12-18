@@ -265,16 +265,6 @@ def subjects_html(subs, heading: bool = True) -> str:
             f'<p class="af-muted" style="margin:.1rem 0 .4rem 0">{ui.esc(tr("icon_subj_x", n=n))}</p>')
 
 
-def facts_html(blocks, docs) -> str:
-    """Level 2 from the sources: one heading per work, then its cited sentences."""
-    out = []
-    for b in blocks:
-        body = cited_html(b.segments, docs) if b.segments else \
-            f'<p class="af-muted" style="margin:.1rem 0 .4rem 0">{ui.esc(tr("icon_l2_src_empty"))}</p>'
-        out.append(f'<p style="margin:.4rem 0 0 0"><b>{ui.esc(b.head)}</b></p>' + body)
-    return "".join(out)
-
-
 def guided_group(example, subs, notations) -> tuple[str, str]:
     """(question group, why): the Iconclass notation Wikidata records for the identified work, else the gallery
     example's WikiArt genre, else the upload's most likely possible subject, else general questions."""
@@ -1072,39 +1062,6 @@ def level1_text(r, V) -> str:
     ])
 
 
-def cited_html(segments, docs) -> str:
-    """AI text with a numbered link after each cited passage, "AI description of the image (not verified)" after
-    passages marked [image],
-    a note after emotion estimates worded as viewers' feelings; passages with neither citation nor [image] are grey."""
-    out = []
-    for s in segments:
-        body = ui.esc(s.text).replace("\n\n", "</p><p>").replace("\n", "<br>")
-        if s.label:  # a template fact: "<label>: value", one per line
-            body = ("<br>" if out else "") + f'<b>{ui.esc(tr(f"icon_f_{s.label}"))}</b>: {body}'
-        seen = (f'<sup class="af-seen" title="{ui.esc(tr("icon_seen_x"))}">{ui.esc(tr("icon_seen"))}</sup>'
-                if getattr(s, "image", False) else "")
-        flag = (f'<span class="af-flag">{ui.esc(tr("icon_flag_emotion"))}</span>'
-                if "emotion" in getattr(s, "flags", []) else "")
-        if s.cites or seen:
-            refs = "".join(
-                f'<sup><a href="{ui.esc(docs[i].url)}" target="_blank" rel="noopener" title="{ui.esc(docs[i].title)}">'
-                f'[{i + 1}]</a></sup>' if docs[i].url else f'<sup title="{ui.esc(docs[i].title)}">[{i + 1}]</sup>'
-                for i in s.cites if i < len(docs))
-            out.append(body + refs + seen + flag)
-        else:
-            tip = tr("icon_named_x") if "named" in getattr(s, "flags", []) else tr("icon_ai_uncited")
-            out.append(f'<span class="af-uncited" title="{ui.esc(tip)}">{body}</span>' + flag)
-    return f'<div class="af-ai"><p>{"".join(out)}</p></div>'
-
-
-def sources_html(docs, failed) -> str:
-    items = "".join(f'<li>{ui.esc(d.title)}' + (f' · <a href="{ui.esc(d.url)}" target="_blank" rel="noopener">'
-                                                f'{ui.esc(d.url)}</a>' if d.url else "") + "</li>" for d in docs)
-    miss = (f'<p class="af-muted" style="margin:.3rem 0 0 0">{ui.esc(tr("icon_sources_failed", names=join_list(failed)))}'
-            f'</p>') if failed else ""
-    return ui.details(tr("icon_sources_n", n=len(docs)), f'<ol class="af-sources">{items}</ol>{miss}')
-
-
 def icon_ai(img, r, V, ident, key, data=None):
     """Gather the sources and ask the model, once per image, language and model setting; the answer is kept in this
     session only. Called only when the opt-in box is ticked. An image the index did not confirm is first identified
@@ -1138,10 +1095,16 @@ def icon_ai(img, r, V, ident, key, data=None):
                 memo[k] = (analysis, [], [], aiid)
                 status.update(label=tr("icon_prog_done"), state="complete")
                 return memo[k]
+            if aiid is not None and art is None:  # nothing identified: no analysis (Level 2 shows one sentence)
+                analysis = icon.Analysis(template=True, unconfirmed=True, provider=ICON_PROVIDER.name)
+                memo[k] = (analysis, [], [], aiid)
+                status.update(label=tr("icon_prog_done"), state="complete")
+                return memo[k]
             src = icon_sources(art) if art else icon.Sources()
-            if aiid is not None and aiid.art and not aiid.art.get("artwork_id"):  # checked: Wikidata has it
-                art["verified"] = aiid.art["verified"] = bool(src.qid)
+            if aiid is not None and aiid.art:  # the status badge: "checked on Wikidata" when Wikidata has the work
                 aiid.art["qid"] = src.qid
+                if not aiid.art.get("artwork_id"):
+                    art["verified"] = aiid.art["verified"] = bool(src.qid)
             if art and model:
                 status.update(label=tr("icon_prog_model", provider=provider_label()))
             analysis, docs = icon.analyse(img, level1_text(r, V), src.items, art, L, ICON_PROVIDER,
@@ -1160,7 +1123,7 @@ def ai_identified(ident: dict, aiid) -> dict:
             "score": aiid.candidate_score, "verified": bool(aiid.art.get("verified")), "reasoning": aiid.reasoning}
 
 
-def icon_ai_status(a) -> str:
+def icon_ai_status(a, detail_too: bool = True) -> str:
     if a.error == "auth":
         msg = tr("icon_ai_auth")
     elif a.error == "billing":
@@ -1177,15 +1140,16 @@ def icon_ai_status(a) -> str:
         msg = tr("icon_ai_error")
     else:
         return ""
-    detail = getattr(a, "detail", "")  # HTTP status or exception class only, never the key or the prompt
+    detail = getattr(a, "detail", "") if detail_too else ""  # HTTP status or exception class, never key or prompt
     return (f'<p class="af-muted" style="margin:.3rem 0"><b>{ui.esc(msg)}</b>'
             + (f' <span class="af-detail">({ui.esc(tr("icon_ai_detail", detail=detail))})</span>' if detail else "")
             + '</p>')
 
 
-def identification_html(ident, example) -> str:
-    """The upload's identification line (gallery examples show their metadata instead), with the nearest different
-    artwork and its score, so a doubtful match can be judged on the page."""
+def identification_html(ident, example, wikidata_down: bool = False) -> str:
+    """How the upload was identified, for "How this was found": the match and its similarity, the threshold, the
+    nearest different artwork, the AI's reasons, the page or Wikidata record that confirmed it, the photo tips.
+    Never repeats "Artwork not recognised" (the card above says it)."""
     who_of = lambda a: ui.caption_text(a["artist"], a["title"] or tr("untitled"), a["year"])  # noqa: E731
     nxt = ident.get("next")
     nxt_html = (f'<p class="af-muted" style="margin:.2rem 0 0 0">'
@@ -1215,8 +1179,10 @@ def identification_html(ident, example) -> str:
             return (f'<p style="margin:0"><b>{ui.esc(tr("icon_ai_id_checked", who=who))}</b></p>'
                     + p("af-muted", tr("icon_ai_id_x", score=f"{best:.3f}" if best is not None else "–",
                                        model=ICON_PROVIDER.model, qid=ident["artwork"].get("qid") or "")) + reason)
+        why = tr("icon_ai_id_unreachable_x", model=ICON_PROVIDER.model) if wikidata_down else \
+            tr("icon_ai_id_unverified_x", model=ICON_PROVIDER.model)  # Wikidata not reached vs no such work found
         return (f'<p style="margin:0"><b>{ui.esc(tr("icon_ai_id_unverified", who=who))}</b></p>'
-                + p("af-muted", tr("icon_ai_id_unverified_x", model=ICON_PROVIDER.model)) + reason)
+                + p("af-muted", why) + reason)
     if ident["recognised"] and ident.get("score") is None:  # the same file as a gallery example (by its SHA-256)
         return f'<p style="margin:0"><b>{ui.esc(tr("icon_match_exact", who=who_of(ident["artwork"])))}</b></p>'
     if ident["recognised"]:
@@ -1225,16 +1191,74 @@ def identification_html(ident, example) -> str:
         return (f'<p style="margin:0"><b>{ui.esc(tr("icon_match", who=who_of(a), score=score))}</b></p>'
                 f'<p class="af-muted" style="margin:.2rem 0 0 0">{ui.esc(tr("icon_match_x", t=t, m=m))}</p>' + nxt_html)
     if ident.get("reason") == "margin":  # close enough, but another artwork is almost as close
-        return (f'<p style="margin:0"><b>{ui.esc(tr("icon_not_recognised"))}</b></p>'
-                f'<p class="af-muted" style="margin:.2rem 0 0 0">'
+        return (f'<p class="af-muted" style="margin:.2rem 0 0 0">'
                 f'{ui.esc(tr("icon_not_recognised_margin", score=f"{ident['score']:.3f}", m=f"{ICON_MARGIN:.2f}"))}</p>'
                 + nxt_html + f'<p class="af-muted" style="margin:.2rem 0 0 0">{ui.esc(tr("icon_not_recognised_tip"))}</p>')
     if icon_index(APP_MODE) is None:  # no index (gallery, cloud_live, or not built): a better image would not help
-        return (f'<p style="margin:0"><b>{ui.esc(tr("icon_not_recognised"))}</b></p>'
-                f'<p class="af-muted" style="margin:.2rem 0 0 0">{ui.esc(tr("icon_no_index"))}</p>')
-    return (f'<p style="margin:0"><b>{ui.esc(tr("icon_not_recognised"))}</b></p>'
-            f'<p class="af-muted" style="margin:.2rem 0 0 0">{ui.esc(tr("icon_not_recognised_x", t=f"{ICON_THRESHOLD:.2f}"))}</p>'
+        return f'<p class="af-muted" style="margin:.2rem 0 0 0">{ui.esc(tr("icon_no_index"))}</p>'
+    return (f'<p class="af-muted" style="margin:.2rem 0 0 0">{ui.esc(tr("icon_not_recognised_x", t=f"{ICON_THRESHOLD:.2f}"))}</p>'
             f'<p class="af-muted" style="margin:.2rem 0 0 0">{ui.esc(tr("icon_not_recognised_tip"))}</p>')
+
+
+def badge_kind(example, ident) -> str:
+    """One status for the top card: "matched" (a gallery work, or the index confirmed the upload), "ai_checked" /
+    "ai_unverified" (the AI identified it; checked when Wikidata records the work), or "none"."""
+    if example:
+        return "matched"
+    if not ident.get("recognised"):
+        return "none"
+    if not ident.get("via"):
+        return "matched"
+    return "ai_checked" if (ident.get("artwork") or {}).get("qid") else "ai_unverified"
+
+
+def cite_numbers(*segment_lists) -> dict:
+    """Document index -> the number shown, 1, 2, … in order of first citation (only cited documents get one)."""
+    nums: dict = {}
+    for segs in segment_lists:
+        for sg in segs:
+            for i in sg.cites:
+                nums.setdefault(i, len(nums) + 1)
+    return nums
+
+
+def plain_html(segments, docs, nums) -> tuple[str, bool]:
+    """Cited sentences as one plain paragraph: small superscript numbers (links to the source), a superscript "*"
+    after what the AI saw in the image itself, grey for sentences that cite nothing. -> (HTML, any "*")."""
+    out, seen_any = [], False
+    for sg in segments:
+        body = ui.esc(sg.text).replace("\n", " ")
+        refs = ",".join(
+            (f'<a href="{ui.esc(docs[i].url)}" target="_blank" rel="noopener" title="{ui.esc(docs[i].title)}">'
+             f'{nums[i]}</a>') if docs[i].url else f'<span title="{ui.esc(docs[i].title)}">{nums[i]}</span>'
+            for i in sg.cites if i < len(docs) and i in nums)
+        seen = getattr(sg, "image", False)
+        seen_any |= seen
+        mark = (f'<sup>{refs}</sup>' if refs else "") + (
+            f'<sup class="af-seen" title="{ui.esc(tr("icon_seen_x"))}">*</sup>' if seen else "")
+        flag = (f' <span class="af-flag">{ui.esc(tr("icon_flag_emotion"))}</span>'
+                if "emotion" in getattr(sg, "flags", []) else "")
+        if refs or seen:
+            out.append(body + mark + flag)
+        else:
+            tip = tr("icon_named_x") if "named" in getattr(sg, "flags", []) else tr("icon_ai_uncited")
+            out.append(f'<span class="af-uncited" title="{ui.esc(tip)}">{body}</span>' + flag)
+    return f'<p class="af-plain">{"".join(out).strip()}</p>', seen_any
+
+
+def possible_subjects_line(subs, k: int = 2) -> str:
+    """An unidentified upload: at most k possible subjects, in words only (the scores are under "How this was found")."""
+    labels = [sub[L if L in ("en", "zh") else "en"] for sub, _ in (subs or [])[:k]]
+    if not labels:
+        return ""
+    return f'<p class="af-plain">{ui.esc(tr("icon_nr_subjects", subjects=join_or(labels)))}</p>'
+
+
+def join_or(items) -> str:
+    items = list(items)
+    if L == "zh":
+        return "或".join(items)
+    return " or ".join(items) if len(items) <= 2 else ", ".join(items[:-1]) + " or " + items[-1]
 
 
 def iconology(r, V, example, key, data=None, img=None):
@@ -1266,97 +1290,110 @@ def iconology(r, V, example, key, data=None, img=None):
         notations: list = []
         llm = ICON_LLM
         consent = False
-        if llm:  # opt-in, off by default: nothing is sent to Anthropic unless the box is ticked
-            note, label = tr("icon_ai_x_anthropic", model=ICON_PROVIDER.model), tr("icon_ai_opt_in", provider=provider_label())
+        if llm:  # opt-in, off by default: nothing is sent to Anthropic (or Google) unless the box is ticked
+            note = tr("icon_ai_x_anthropic", model=ICON_PROVIDER.model)
+            label = tr("icon_ai_opt_in")
             if VISION_KEY:  # the image may also go to Google (reverse image search): say so before the opt-in
                 note += " " + tr("icon_ai_x_google")
-                label = tr("icon_ai_opt_in_google", provider=provider_label())
+                label = tr("icon_ai_opt_in_google")
             with st.container(key="icon_ai_box"):
-                st.markdown(f'<div class="af-note">{ui.esc(note)}</div>', unsafe_allow_html=True)
                 consent = st.checkbox(label, value=False, key=f"icon_ai_{key}", disabled=img is None)
+                st.markdown(f'<p class="af-caption af-optin-x">{ui.esc(note)}</p>', unsafe_allow_html=True)
         elif ICON_PROVIDER.reason == "no_key":  # configured for Claude but no key: say so, then the sources' Level 2
-            st.markdown(f'<div class="af-note">{ui.esc(tr("icon_ai_no_key"))}</div>', unsafe_allow_html=True)
+            st.markdown(ui.caption(tr("icon_ai_no_key")), unsafe_allow_html=True)
         # the default (no model): the sources are looked up straight away, titles and artists only, never the image
         lookup = ICON_SOURCES and (not llm or consent)
         ai = icon_ai(img, r, V, ident, key, data) if llm and consent and img is not None else None
         aiid = ai[3] if ai else None
         ident = ai_identified(ident, aiid)  # the model may have identified a work the index did not confirm
-        l2 = identification_html(ident, example) if not example else ""  # the summary card goes first (below)
-        if aiid is not None and not aiid.art and not aiid.error:  # the model could not identify it either
-            l2 += (f'<p class="af-muted" style="margin:.2rem 0 0 0">'
-                   f'{ui.esc(tr("icon_ai_id_none", model=ICON_PROVIDER.model, conf=tr("icon_conf_" + (aiid.confidence or "low"))))}'
-                   f'</p>')
-        if not ident["recognised"]:  # only when neither the index nor the model identified the work; an
-            l2 += subjects_html(subs)  # identified work: in an expander under its sources (below)
-        facts, docs = [], []  # for the download: [(heading, [sentences])], the documents they cite
-        if ai:  # the viewer opted in: Claude's draft, or the sources' facts if the request failed
-            analysis, docs, failed, _ = ai
-            if analysis.template:
-                head = tr("icon_tpl_h")
-                empty = tr("icon_tpl_empty") if ident["recognised"] else tr("icon_tpl_unmatched")
-            else:
-                head = tr("icon_ai_unconfirmed") if analysis.unconfirmed else tr("icon_ai_l2", provider=provider_label())
-                empty = ""
-            body = cited_html(analysis.level2, docs) if analysis.level2 else \
-                (f'<p class="af-muted" style="margin:.2rem 0">{ui.esc(empty)}</p>' if empty else "")
-            docs = [d for d in docs if d.kind != "level1"] if ident["recognised"] else []
-            notations = icon.block_notations([icon.Sources(docs)])  # the guided questions, as without the model
-            l2 += (f'<div class="af-section">{ui.esc(head)}</div>' + icon_ai_status(analysis) + body
-                   + (sources_html(docs, failed) if docs else ""))
-            facts = [(head, plain_segments(analysis.level2))] if analysis.level2 else []
-        elif lookup:  # Level 2 from the sources by templates (no model)
+        known = bool(example) or ident["recognised"]
+        analysis = ai[0] if ai else None
+        segs2, segs3, docs, failed = [], [], [], []
+        if ai and known:  # Claude's text, cited; if the request failed, the sources it was given, 5 sentences
+            srcs = icon.Sources([d for d in ai[1] if d.kind != "level1"])
+            failed = ai[2]
+            notations = icon.block_notations([srcs])
+            if not analysis.template:
+                segs2, segs3, docs = analysis.level2, analysis.level3, ai[1]
+            elif srcs.items:
+                blocks, docs = icon.compose_level2([(ident["artwork"], srcs, False)], L, icon_subjects())
+                segs2 = blocks[0].segments[:5]
+        elif lookup and known:  # from the sources, without a model (or after a failed request): 5 sentences at most
             works, failed = icon_lookup(ident, key)
             if works:
                 blocks, docs = icon.compose_level2(works, L, icon_subjects())
-                similar = ui.caption(tr("icon_l2_similar_x", k=len(works))) if works[0][2] else ""
-                l2 += (f'<div class="af-section">{ui.esc(tr("icon_l2_src_h"))}</div>' + similar
-                       + facts_html(blocks, docs) + sources_html(docs, failed))
-                facts = [(blk.head, plain_segments(blk.segments)) for blk in blocks]
-                if not works[0][2]:
-                    notations = icon.block_notations([w for _, w, _ in works])
-            else:
-                l2 += ui.caption(tr("icon_l2_no_works"))
-        page = wikiart_page(example, ident)
-        if page:  # the WikiArt page: the example's metadata source, or the identified work's (from the index)
-            l2 += (f'<p class="af-caption"><a href="{ui.esc(page)}" target="_blank" rel="noopener">'
-                   f'{ui.esc(tr("icon_source"))}</a></p>')
-        if example or ident["recognised"]:
-            l2 += ui.caption(tr("icon_l2_note"))
-        # the plain-language card first: title, artist and year, style and genre, what it is (an identified upload
-        # gets the same card as an example); not identified: the most similar WikiArt works instead
+                segs2 = blocks[0].segments[:5]
+                notations = icon.block_notations([w for _, w, _ in works])
+        nums = cite_numbers(segs2, segs3)
+
+        # ---- Level 2: the card, then 3-5 plain sentences and their sources (or, not identified, one sentence)
         summary = summary_parts(example, ident, recorded_genre(works))
+        badge = badge_kind(example, ident)
         if summary:
-            title, who, tags, line = summary
-            card = ui.summary_card(tr("icon_sum_eyebrow"), title, who, tags, line)
+            card = ui.status_card(summary[0], summary[1], tr(f"icon_badge_{badge}"), badge)
         else:
-            card = ui.summary_card(tr("icon_sum_eyebrow"), tr("icon_not_recognised"), extra=similar_works_html(ident))
-        l2 = card + l2
-        if lookup and not ai:  # "the image stays on the server": only true when it was not sent to the model
-            l2 += ui.caption(tr("icon_ai_x_template"))
+            card = ui.status_card(tr("icon_not_recognised"), "", tr("icon_badge_none"), "none")
+        l2 = card + (icon_ai_status(analysis, detail_too=False) if analysis is not None else "")
+        if known:
+            body, seen = plain_html(segs2, docs, nums) if segs2 else ("", False)
+            if body and ai and not analysis.template:
+                body += ui.caption(tr("icon_ai_l2_by"))
+            if seen:
+                body += ui.caption(tr("icon_seen_note"))
+            items = [(n, docs[i].title, docs[i].url) for i, n in sorted(nums.items(), key=lambda x: x[1])]
+            page = wikiart_page(example, ident)
+            if page and page not in {u for _, _, u in items}:  # the work's WikiArt page, last
+                items.append((len(items) + 1, tr("icon_source"), page))
+            l2 += body + ui.source_list(tr("icon_sources_h"), items)
+        else:
+            l2 += (f'<p class="af-plain">{ui.esc(tr("icon_nr_line"))}</p>'
+                   + f'<p class="af-caption">{ui.esc(tr("icon_nr_tip"))}</p>' + possible_subjects_line(subs))
         st.markdown(ui.level(tr("icon_l2_h"), tr("icon_l2_x"), l2), unsafe_allow_html=True)
-        if subs and ident["recognised"]:  # secondary once the artwork is known: collapsed, under its sources
-            with st.expander(tr("icon_subj_h"), expanded=False):
-                st.markdown(subjects_html(subs, heading=False), unsafe_allow_html=True)
+
+        # ---- everything technical, in one collapsed expander
         group, why = guided_group(example, subs, notations)
+        how = []
+        if example:
+            how.append(f'<p style="margin:.1rem 0">{ui.esc(tr("icon_how_example"))}</p>')
+        else:
+            how.append(identification_html(ident, example, wikidata_down="Wikidata" in failed))
+            if aiid is not None and not aiid.art and not aiid.error:  # the model could not identify it either
+                conf = tr("icon_conf_" + (aiid.confidence or "low"))
+                how.append(ui.caption(tr("icon_ai_id_none", model=ICON_PROVIDER.model, conf=conf)))
+            how.append(similar_works_html(ident))
+            how.append(subjects_html(subs))
+        if ai:
+            how.append(ui.caption(tr("icon_how_model", provider=provider_label())))
+            if analysis.error:
+                how.append(icon_ai_status(analysis))
+        elif lookup and known:
+            how.append(ui.caption(tr("icon_how_nomodel")))
+        if known:
+            how.append(ui.caption(tr("icon_l2_note")))
+        if why:
+            how.append(ui.caption(tr("icon_q_for", group=tr(f"icon_qg_{group}")) + f" ({why})"))
+        if failed:
+            how.append(ui.caption(tr("icon_sources_failed", names=join_list(failed))))
+        if lookup and not ai:  # "the image stays on the server": only true when it was not sent to the model
+            how.append(ui.caption(tr("icon_ai_x_template")))
+        with st.container(key="icon_how"):
+            with st.expander(tr("icon_how_h"), expanded=False):
+                st.markdown("".join(h for h in how if h), unsafe_allow_html=True)
+
+        # ---- Level 3: one short draft paragraph (AI), then the viewer's own text; guided questions collapsed
+        facts = [(tr("icon_l2_h"), plain_segments(segs2))] if segs2 else []
+        cited = [docs[i] for i, _ in sorted(nums.items(), key=lambda x: x[1])]
         with st.container(key="icon_l3"):
-            l3 = ui.caption(tr("icon_q_for", group=tr(f"icon_qg_{group}")) + (f" ({why})" if why else ""))
-            if ai:
-                if analysis.level3:
-                    l3 += (f'<div class="af-section">{ui.esc(tr("icon_ai_l3"))}</div>'
-                           f'<p class="af-muted" style="margin:0 0 .3rem 0">{ui.esc(tr("icon_ai_l3_x"))}</p>'
-                           + cited_html(analysis.level3, docs))
-                elif analysis.template:
-                    l3 += f'<p class="af-muted" style="margin:0 0 .5rem 0">{ui.esc(tr("icon_tpl_l3_none"))}</p>'
-                elif not analysis.error:
-                    l3 += f'<p class="af-muted" style="margin:0 0 .5rem 0">{ui.esc(tr("icon_ai_l3_none"))}</p>'
-            st.markdown(ui.level(tr("icon_l3_h"), tr("icon_l3_x"),
-                                 l3 + f'<div class="af-section" style="margin-top:.6rem">{ui.esc(tr("icon_q_h"))}</div>'),
-                        unsafe_allow_html=True)
-            answers = question_widgets(group, key)
+            l3 = ""
+            if segs3:
+                l3 = plain_html(segs3, docs, nums)[0] + ui.caption(tr("icon_ai_l3_by"))
+            st.markdown(ui.level(tr("icon_l3_h"), tr("icon_l3_x"), l3), unsafe_allow_html=True)
             # session memory only: not part of the JSON record, never logged or saved anywhere
             st.text_area(tr("icon_l3_box"), key=f"icon_note_{key}", max_chars=3000, height=120)
             st.markdown(f'<span class="af-private">{ui.esc(tr("icon_l3_private"))}</span>', unsafe_allow_html=True)
-            rec = interpretation_record(r, V, example, ident, data, summary, facts, docs, answers,
+            with st.expander(tr("icon_q_more"), expanded=False):
+                answers = question_widgets(group, key)
+            rec = interpretation_record(r, V, example, ident, data, summary, facts, cited, answers,
                                         ss.get(f"icon_note_{key}", ""))
             download_interpretation(rec, group, example, data, key)
 

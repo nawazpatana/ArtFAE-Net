@@ -150,7 +150,7 @@ def test_json_record_without_palette_is_unchanged_otherwise():
     a = core.result_record(r, app_mode="gallery", artwork_id="x/y", timestamp="t")
     b = core.result_record(r, app_mode="gallery", artwork_id="x/y", timestamp="t", palette=r["palette"])
     assert "palette" not in a and {k: v for k, v in b.items() if k != "palette"} == a
-    assert core.APP_VERSION == "1.7.0"
+    assert core.APP_VERSION == "1.8.0"
 
 
 # ================================================================ Q2 descriptive aesthetic properties
@@ -371,9 +371,8 @@ def test_iconology_levels_for_a_gallery_example(app, lang):
     top = core.EMOTIONS[int(r["probs"].argmax())]
     assert f'{escape(i18n.emotion(lang, top))} {r["probs"].max() * 100:.1f}%' in html  # level 1: expressional qualities
     m = core.load_json("examples/metadata.json")[EXAMPLES[EX]["file"]]
-    # level 2 opens with the summary card (title, artist · date, style and genre as tags; tests/test_interpretation.py)
-    for value in (m["title"], f'{m["artist"]} · {i18n.date(lang, m["date"])}', i18n.style(lang, m["style"]),
-                  i18n.genre(lang, m["genre"])):
+    # level 2 opens with the status card (title, artist · date, one badge; tests/test_interpretation.py)
+    for value in (m["title"], f'{m["artist"]} · {i18n.date(lang, m["date"])}', i18n.t(lang, "icon_badge_matched")):
         assert escape(value) in html
     assert (m["title"], m["artist"], m["date"], m["genre"]) == ("Portrait of Paul Alexandre", "Amedeo Modigliani", "1909", "portrait")
     box = at.text_area[0]
@@ -485,8 +484,8 @@ def test_upload_gets_a_live_palette_and_an_identification(monkeypatch, lang):
     html = html_of(at)
     assert escape(i18n.t(lang, "icon_l2_note")) not in html  # the gallery examples' metadata note
     # cloud_live never loads the artwork index (full mode only; tests/test_iconography.py covers a full-mode match)
-    assert escape(i18n.t(lang, "icon_not_recognised")) in html and escape(i18n.t(lang, "icon_no_index")) in html
+    assert html.count(escape(i18n.t(lang, "icon_not_recognised"))) == 1 and escape(i18n.t(lang, "icon_no_index")) in html
     box = [c for c in at.checkbox if c.key and c.key.startswith("icon_ai_")]
     assert box == [] and sent == []
-    assert escape(i18n.t(lang, "icon_l2_no_works")) in html and escape(i18n.t(lang, "icon_subj_h")) in html
+    assert escape(i18n.t(lang, "icon_nr_line")) in html and escape(i18n.t(lang, "icon_subj_h")) in html
     assert escape(i18n.t(lang, "aes_not_score")) in html

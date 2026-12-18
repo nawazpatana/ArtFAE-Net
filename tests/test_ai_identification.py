@@ -272,14 +272,27 @@ def who(a):
     return ui.caption_text(a["artist"], a["title"], a["year"])
 
 
+def how_of(at, lang="en"):
+    """The collapsed "How this was found": scores, the model, the AI's reasons, the photo tips."""
+    exp = [e for e in at.expander if e.label == i18n.t(lang, "icon_how_h")]
+    assert len(exp) == 1 and exp[0].proto.expanded is False
+    return " ".join(m.value for m in exp[0].markdown)
+
+
+def badge(lang, kind):
+    """The top card's status badge, as the page shows it."""
+    return f'<span class="af-badge af-badge-{kind}">{escape(i18n.t(lang, "icon_badge_" + kind))}</span>'
+
+
 @needs_clip
 def test_app_confirmed_match_asks_no_identification(upload_app, claude):
     ident = {**unmatched(0.97, 0.80), "recognised": True, "artwork": {**ART, "score": 0.97}, "reason": None}
     at, _ = upload_app(ident)
     assert len(claude.requests) == 1 and "output_config" not in claude.requests[0]
     html = level2(at)
-    assert escape(i18n.t("en", "icon_match", who=who(ART), score="0.970")) in html
-    assert "Identified by AI" not in html
+    assert badge("en", "matched") in html
+    assert escape(i18n.t("en", "icon_match", who=who(ART), score="0.970")) in how_of(at)  # the score: collapsed
+    assert "0.970" not in html and "Identified by AI" not in html
 
 
 @needs_clip
@@ -291,12 +304,12 @@ def test_app_candidate_confirmed_by_the_model(upload_app, claude, lang):
     assert "output_config" in ident_req and "output_config" not in analysis_req
     assert icon.ID_NOTE["candidate"] in prompt_of(analysis_req)
     assert "identified as: Amedeo Modigliani, Portrait of Paul Alexandre (1909)" in prompt_of(analysis_req)
-    html = level2(at)
-    assert escape(i18n.t(lang, "icon_ai_id_candidate", who=who(ART))) in html
-    assert escape(i18n.t(lang, "icon_ai_id_reason", text="Same sitter.")) in html
-    assert escape(i18n.t(lang, "icon_sum_eyebrow")) in html and f"<h5>{escape(ART['title'])}</h5>" in html
-    assert escape(i18n.t(lang, "icon_subj_h")) not in html  # possible subjects: not inline once identified
-    assert "wikiart.org" in html  # an index work: its WikiArt page
+    html, how = level2(at), how_of(at, lang)
+    assert badge(lang, "ai_checked") in html and f"<h5>{escape(ART['title'])}</h5>" in html  # Wikidata has it
+    assert escape(i18n.t(lang, "icon_ai_id_candidate", who=who(ART))) in how
+    assert escape(i18n.t(lang, "icon_ai_id_reason", text="Same sitter.")) in how
+    assert escape(i18n.t(lang, "icon_subj_h")) not in html  # possible subjects: not in Level 2 once identified
+    assert "wikiart.org" in html  # an index work: its WikiArt page, in the numbered sources
     rec = next(v for k, v in at.session_state._state.filtered_state.items() if k.startswith("icon_record_"))
     assert dict(rec.artwork)[i18n.t(lang, "dl_ident")] == i18n.t(lang, "icon_ai_id_candidate", who=who(ART)) + " (0.840)"
 
@@ -311,10 +324,12 @@ def test_app_identified_by_the_model_then_checked_in_wikidata(upload_app, claude
     assert icon.ID_NOTE["checked"] in prompt_of(analysis_req)
     assert "https://www.wikidata.org/wiki/Q500242" in prompt_of(analysis_req)  # real sources for the cited flow
     assert (icon.WIKIDATA_API, "The Creation of Adam") in calls
-    html = level2(at)
-    assert escape(i18n.t(lang, "icon_ai_id_checked", who=who(ADAM))) in html
-    assert escape(i18n.t(lang, "icon_ai_id_x", score="0.700", model=icon.CLAUDE_MODEL, qid="Q500242")) in html
-    assert escape(i18n.t(lang, "icon_ai_l2", provider=f"Anthropic Claude, {icon.CLAUDE_MODEL}")) in html
+    html, how = level2(at), how_of(at, lang)
+    assert badge(lang, "ai_checked") in html and f"<h5>{escape(ADAM['title'])}</h5>" in html
+    assert escape(i18n.t(lang, "icon_ai_id_checked", who=who(ADAM))) in how
+    assert escape(i18n.t(lang, "icon_ai_id_x", score="0.700", model=icon.CLAUDE_MODEL, qid="Q500242")) in how
+    assert escape(i18n.t(lang, "icon_ai_l2_by")) in html and icon.CLAUDE_MODEL not in html  # the model: collapsed
+    assert escape(i18n.t(lang, "icon_how_model", provider=f"Anthropic Claude, {icon.CLAUDE_MODEL}")) in how
     assert escape(i18n.t(lang, "icon_subj_h")) not in html
     assert "wikiart.org/en/michelangelo" not in html  # not in the index: no WikiArt link is made up
 
@@ -324,22 +339,23 @@ def test_app_identified_by_the_model_but_not_in_wikidata_is_not_verified(upload_
     claude.id_text = id_json(0, "Michelangelo", "The Creation of Adam", "c. 1512", "high")
     at, _ = upload_app(unmatched(0.70), found=False)
     assert icon.ID_NOTE["unchecked"] in prompt_of(claude.requests[1])
-    html = level2(at)
-    assert escape(i18n.t("en", "icon_ai_id_unverified", who=who(ADAM))) in html
-    assert escape(i18n.t("en", "icon_ai_id_unverified_x", model=icon.CLAUDE_MODEL)) in html
-    assert escape(i18n.t("en", "icon_ai_id_checked", who=who(ADAM))) not in html
+    html, how = level2(at), how_of(at)
+    assert badge("en", "ai_unverified") in html
+    assert escape(i18n.t("en", "icon_ai_id_unverified", who=who(ADAM))) in how
+    assert escape(i18n.t("en", "icon_ai_id_unverified_x", model=icon.CLAUDE_MODEL)) in how
+    assert escape(i18n.t("en", "icon_ai_id_checked", who=who(ADAM))) not in how
 
 
 @needs_clip
 @pytest.mark.parametrize("lang", ["en", "zh"])
-def test_app_nothing_identified_shows_the_unconfirmed_fallback(upload_app, claude, lang):
+def test_app_nothing_identified_shows_one_sentence(upload_app, claude, lang):
     at, _ = upload_app(unmatched(0.84, 0.81), lang)  # NOT_IDENTIFIED: the candidates are rejected, nothing named
-    assert len(claude.requests) == 2 and "Unconfirmed hypotheses" in prompt_of(claude.requests[1])
-    html = level2(at)
-    assert escape(i18n.t(lang, "icon_not_recognised")) in html
-    assert escape(i18n.t(lang, "icon_ai_id_none", model=icon.CLAUDE_MODEL, conf=i18n.t(lang, "icon_conf_low"))) in html
-    assert escape(i18n.t(lang, "icon_ai_unconfirmed")) in html
-    assert escape(i18n.t(lang, "icon_sum_similar", k=2)) in html  # the closest index works are still listed
+    assert len(claude.requests) == 1  # the identification only: no analysis of an unidentified image
+    html, how = level2(at), how_of(at, lang)
+    assert html_of(at).count(escape(i18n.t(lang, "icon_not_recognised"))) == 1 and badge(lang, "none") in html
+    assert escape(i18n.t(lang, "icon_nr_line")) in html and escape(i18n.t(lang, "icon_nr_tip")) in html
+    assert escape(i18n.t(lang, "icon_ai_id_none", model=icon.CLAUDE_MODEL, conf=i18n.t(lang, "icon_conf_low"))) in how
+    assert escape(i18n.t(lang, "icon_sum_similar", k=2)) in how  # the closest index works: collapsed
 
 
 @needs_clip
@@ -377,3 +393,23 @@ def test_app_guided_questions_follow_the_identified_works_iconclass(upload_app, 
     at, _ = upload_app(unmatched(0.70), wrap=wrap)
     l3 = next(m.value for m in at.markdown if escape(i18n.t("en", "icon_q_basis_iconclass", n="71A311")) in m.value)
     assert escape(i18n.t("en", "icon_q_for", group=i18n.t("en", "icon_qg_bible"))) in l3
+
+
+@needs_clip
+@pytest.mark.parametrize("lang", ["en", "zh"])
+def test_app_wikidata_unreachable_is_not_reported_as_not_found(upload_app, claude, lang):
+    """A Wikidata outage: the badge says "not verified", and the details say Wikidata could not be reached (not that
+    it has no such work)."""
+    def wrap(get):
+        def web(url, params=None):
+            if url in (icon.WIKIDATA_API, icon.WIKIDATA_SPARQL):
+                raise ConnectionError("offline")
+            return get(url, params)
+        return web
+    claude.id_text = id_json(0, "Michelangelo", "The Creation of Adam", "c. 1512", "high")
+    at, _ = upload_app(unmatched(0.70), lang, wrap=wrap)
+    html, how = level2(at), how_of(at, lang)
+    assert badge(lang, "ai_unverified") in html
+    assert escape(i18n.t(lang, "icon_ai_id_unreachable_x", model=icon.CLAUDE_MODEL)) in how
+    assert escape(i18n.t(lang, "icon_ai_id_unverified_x", model=icon.CLAUDE_MODEL)) not in how
+    assert escape(i18n.t(lang, "icon_sources_failed", names="Wikidata")) in how

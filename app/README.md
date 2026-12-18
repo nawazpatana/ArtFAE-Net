@@ -132,8 +132,15 @@ JPEG decoding uses (both sides stay at least 512 px), never written to disk, and
     (with "Not sure" and "Other…"); and a box for that interpretation. Nothing of Level 3 is stored on the server
     or logged; "Download my interpretation" hands the artwork, Level 1, the Level 2 sources, the chosen answers and
     the text to the viewer's browser as a PDF (fpdf2 with Noto Sans TC, `app/assets/fonts/`) or a .txt file.
-    Level 2 opens with a plain-language card (title, artist and year, style and genre, one line on what the work
-    is), and its sources are collapsed under the cited sentences.
+    Levels 2 and 3 are written for ordinary viewers (1.8.0): a top card with the title, artist · date and one
+    status badge ("Matched in collection", "Identified by AI, checked on Wikidata", "Identified by AI, not
+    verified", "Not identified"); Level 2 as 3-5 plain sentences with small superscript numbers and a short
+    numbered source list below; Level 3 as one short AI draft paragraph, then the viewer's own box, with the guided
+    questions collapsed under it. Everything technical (similarity scores, the 0.95 threshold, the nearest and the
+    3 most similar works, the CLIP subjects with their scores, the model name, the AI's reasons, the Iconclass
+    note, the photo tips, unreachable sources, request error details) is in one collapsed "How this was found".
+    An unidentified image gets "Artwork not recognised" once (the card), one sentence, a short photo tip and at most
+    2 possible subjects in words; no Level 2/3 analysis is requested for it.
 
   The examples come from the ArtEmis *validation* split and were chosen by annotator agreement only,
   never by model accuracy. No test images are included.
@@ -218,8 +225,8 @@ Hugging Face dataset [`nawazishpatana/artfae-wikiart-index`](https://huggingface
 WikiArt URL (no images). It is pinned in `app/iconography.py` (`CLOUD_INDEX`) by dataset revision **and** SHA-256
 (`73f549ea…ef7f`); a file that does not match is refused, and the app then behaves as without an index. The download
 and load run in a background thread, so the page is not blocked; an upload waits for it (at most 180 s). An identified
-upload then gets the same summary card and Level 2 sources as a gallery example; an unidentified one lists the 3 most
-similar WikiArt works with their similarity and links. Peak RSS of `cloud_live` with the index, three uploads in a
+upload then gets the same card and Level 2 sources as a gallery example; for an unidentified one the 3 most similar
+WikiArt works, with their similarity and links, are listed under "How this was found". Peak RSS of `cloud_live` with the index, three uploads in a
 row: 1790-1815 MB with the CPU torch wheel Cloud installs (1710-1765 MB without the index; Cloud's limit is about
 2.7 GB; `tests/test_cloud_live.py` checks < 2000 MB). `gallery` mode (no torch) loads no index.
 
@@ -288,9 +295,8 @@ that title most often record; on 2026-12-08 every one of the 46 queries returned
 3,437). A line below says the number only ranks the 46 listed subjects, is not a probability or a confidence, and
 that subjects more than 0.04 below the best are not shown; for artworks the best subject usually scores 0.18-0.28
 (5th-95th percentile over 3,000 index works; median 0.23, median lead over the second 0.02). A subject outside the
-list cannot be suggested. For an identified artwork the list is secondary and sits in a collapsed "Possible subjects
-(not verified)" expander under the Level 2 card (after the work's sources); for an unidentified upload it is in the
-card. The text embeddings are precomputed (three prompt templates averaged), so this needs no text encoder at
+list cannot be suggested. The ranked list with its scores is under "How this was found" (collapsed); an unidentified upload
+also shows the first 2 subjects in words in Level 2 ("It may show … (a guess from the picture, not checked)"). The text embeddings are precomputed (three prompt templates averaged), so this needs no text encoder at
 run time and works in every mode with live inference, `cloud_live` included. Check on 2026-12-08, on up to 60 index
 artworks per subject whose WikiArt title names one of 28 subjects (1,202 works): the right subject was first for
 63 % and among the top 3 for 83 %, among the subjects shown (within 0.04; 2.2 on average) for 81 %; weakest for "landscape" (top 3: 62 %) and "dance" (65 %), strongest for the
@@ -326,7 +332,8 @@ heading per work. In Traditional Chinese, Wikidata values use their zh-tw, zh-ha
 English where Wikidata has none (often the case); Iconclass definitions and Wikipedia openings are quoted in
 English, with the Chinese name from the curated list where the notation is in it. No AI model is involved.
 
-**Level 3: guided questions.** Above the viewer's own box, three questions suited to the subject (biblical, saints,
+**Level 3: guided questions.** In a collapsed "Questions to help you think about it" under the viewer's own box,
+three questions suited to the subject (biblical, saints,
 mythology, landscape, everyday life, history, portrait, still life, or general), chosen from the Iconclass
 notation Wikidata records for the identified work, else the gallery example's WikiArt genre, else the upload's
 most likely possible subject (said so on the page), else general questions. Each question is answered by

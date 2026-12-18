@@ -225,20 +225,22 @@ def test_identified_upload_shows_the_examples_summary_card_and_sources(cloud_app
     assert not at.exception and not at.error, (at.exception, [e.value for e in at.error])
     upload = level2(at)
     card = lambda h: re.search(r'<div class="af-summary">.*?</div>', h, re.S).group(0)  # noqa: E731
-    assert card(upload) == card(example)  # title, artist · date, style and genre (Wikidata: portrait), one line
-    assert f'<span class="af-sumtag">{escape(i18n.genre(lang, "portrait"))}</span>' in card(upload)
-    facts = lambda h: h[h.index(escape(i18n.t(lang, "icon_l2_src_h"))):h.index("</details>")]  # noqa: E731
+    assert card(upload) == card(example)  # title, artist · date, "Matched in collection"
+    assert escape(i18n.t(lang, "icon_badge_matched")) in card(upload)
+    facts = lambda h: h[h.index(card(h)) + len(card(h)):h.index("</ol>")]  # noqa: E731
     assert facts(upload) == facts(example)  # the same cited sentences and sources
     page = "https://www.wikiart.org/en/amedeo-modigliani/portrait-of-paul-alexandre-1909"
-    assert f'<a href="{page}" target="_blank" rel="noopener">{escape(i18n.t(lang, "icon_source"))}</a>' in upload
-    assert re.search(re.escape(escape(i18n.t(lang, "icon_match", who="X", score="0")).split("X")[0]), upload)
-    assert escape(i18n.t(lang, "icon_no_index")) not in upload
+    assert f'<a href="{page}" target="_blank" rel="noopener">' in upload  # in the numbered sources
+    html = html_of(at)  # the similarity is under "How this was found", not in Level 2
+    assert re.search(re.escape(escape(i18n.t(lang, "icon_match", who="X", score="0")).split("X")[0]), html)
+    assert not re.search(re.escape(escape(i18n.t(lang, "icon_match", who="X", score="0")).split("X")[0]), upload)
+    assert escape(i18n.t(lang, "icon_no_index")) not in html
     rec = next(v for k, v in at.session_state._state.filtered_state.items() if k.startswith("icon_record_"))
     assert page in {u for _, u in rec.sources}  # listed once: as the WikiArt source, or as "Metadata: WikiArt"
 
 
 @needs_live
-def test_unidentified_upload_shows_the_three_most_similar_works(cloud_app):
+def test_unidentified_upload_lists_the_three_most_similar_works_under_how_this_was_found(cloud_app):
     from PIL import Image
     at = cloud_app("en")
     noise = Image.fromarray(np.random.default_rng(0).integers(0, 255, (300, 400, 3), dtype=np.uint8))
@@ -246,17 +248,18 @@ def test_unidentified_upload_shows_the_three_most_similar_works(cloud_app):
     at.file_uploader(key="upload").set_value(("noise.png", b.getvalue(), "image/png")).run()
     assert not at.exception and not at.error, (at.exception, [e.value for e in at.error])
     html = level2(at)
-    card = re.search(r'<div class="af-summary">.*?</ol></div>', html, re.S).group(0)
+    card = re.search(r'<div class="af-summary">.*?</div>', html, re.S).group(0)
     assert f"<h5>{escape(i18n.t('en', 'icon_not_recognised'))}</h5>" in card
-    assert escape(i18n.t("en", "icon_sum_similar", k=3)) in card
+    assert escape(i18n.t("en", "icon_sum_similar", k=3)) not in html  # not in Level 2 itself
+    how = " ".join(m.value for e in at.expander if e.label == i18n.t("en", "icon_how_h") for m in e.markdown)
+    assert escape(i18n.t("en", "icon_sum_similar", k=3)) in how
     items = re.findall(r'<li><a href="(https://www\.wikiart\.org/en/[^"]+)" target="_blank" rel="noopener">([^<]+)</a>'
-                       r' · similarity (0\.\d{3})</li>', card)
+                       r' · similarity (0\.\d{3})</li>', how)
     assert len(items) == 3 and [float(s) for *_, s in items] == sorted((float(s) for *_, s in items), reverse=True)
-    assert escape(i18n.t("en", "icon_l2_similar_x", k=3)) in html  # their sources follow, marked as other works
-    assert escape(i18n.t("en", "icon_no_index")) not in html
+    assert escape(i18n.t("en", "icon_no_index")) not in how
 
 
 def test_gallery_card_tag_style_is_not_overridden():
     """.af-tag is the gallery card's viewers line; the summary card's chips have their own class."""
     css = ui.css("light")
-    assert css.count(".af-tag {") == 1 and ".af-sumtag {" in css
+    assert css.count(".af-tag {") == 1 and ".af-badge {" in css

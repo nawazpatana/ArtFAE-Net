@@ -305,10 +305,20 @@ div[data-testid="stTabs"] {{ margin-top: .8rem; }}
 .af-summary h5 {{ font-family: {SERIF}; font-size: 1.3rem; font-weight: 600; margin: .15rem 0 .1rem 0; padding: 0; }}
 .af-summary .who {{ margin: 0 0 .45rem 0; }}
 .af-summary .line {{ margin: .45rem 0 0 0; line-height: 1.5; }}
+.af-badge {{ display: inline-block; margin: .1rem 0 0 0; padding: .16rem .7rem; border-radius: 99px; font-size: .9rem;
+    font-weight: 600; border: 1px solid var(--af-border); background: var(--af-track); color: var(--af-text); }}
+.af-badge-matched {{ border-color: #2f7d4f; color: #1f5e39; background: #e7f4ec; }}
+.af-badge-ai_checked {{ border-color: #2b6a9e; color: #1d4f78; background: #e6f0f8; }}
+.af-badge-ai_unverified {{ border-color: #a5671b; color: #7a4a0f; background: #fbf0e1; }}
+.af-badge-none {{ color: var(--af-muted); }}
+.af-plain {{ line-height: 1.65; margin: .2rem 0 .4rem 0; }}
+.af-plain sup {{ font-size: .7em; margin-left: .08em; }}
+.af-plain sup a {{ text-decoration: none; font-weight: 600; }}
+.af-srch {{ font-size: .85rem; font-weight: 600; color: var(--af-muted); margin: .5rem 0 0 0; }}
+.af-srclist {{ margin: .1rem 0 .3rem 1.3rem; padding: 0; font-size: .88rem; color: var(--af-muted); overflow-wrap: anywhere; }}
+.af-srclist li {{ margin: .05rem 0; }}
 .af-similar {{ margin: .3rem 0 0 1.2rem; padding: 0; }}
 .af-similar li {{ margin: .2rem 0; overflow-wrap: anywhere; }}
-.af-sumtag {{ display: inline-block; margin: .15rem .3rem .15rem 0; padding: .18rem .7rem; border-radius: 99px;
-    font-size: .92rem; background: var(--af-track); border: 1px solid var(--af-border); }}
 .af-caption {{ color: var(--af-muted); font-size: .88rem; line-height: 1.45; margin: .25rem 0; }}
 .af-details {{ border: 1px solid var(--af-border); border-radius: 10px; padding: .35rem .8rem; margin: .5rem 0 .4rem 0; }}
 .af-details summary {{ cursor: pointer; font-weight: 600; padding: .2rem 0; }}
@@ -717,13 +727,23 @@ def definition_list(rows, cls="af-meta") -> str:
     return f'<dl class="{cls}">' + "".join(f"<dt>{esc(a)}</dt><dd>{esc(b)}</dd>" for a, b in rows) + "</dl>"
 
 
-def summary_card(eyebrow: str, title: str, who: str = "", tags=(), line: str = "", extra: str = "") -> str:
-    """Level 2's plain-language card: title, artist and year, style and genre as tags, one line on what it is.
-    extra: HTML appended inside the card (the most similar works of an unidentified upload)."""
-    tag_html = "".join(f'<span class="af-sumtag">{esc(t)}</span>' for t in tags if t)
-    return (f'<div class="af-summary"><p class="eb">{esc(eyebrow)}</p><h5>{esc(title)}</h5>'
-            + (f'<p class="who">{esc(who)}</p>' if who else "") + tag_html
-            + (f'<p class="line">{esc(line)}</p>' if line else "") + extra + "</div>")
+BADGES = ("matched", "ai_checked", "ai_unverified", "none")  # status_card: one badge per identification state
+
+
+def status_card(title: str, who: str, badge: str, kind: str) -> str:
+    """Level 2's top card for ordinary viewers: the title, artist · date, and one status badge (kind: BADGES)."""
+    assert kind in BADGES, kind
+    return (f'<div class="af-summary"><h5>{esc(title)}</h5>' + (f'<p class="who">{esc(who)}</p>' if who else "")
+            + f'<span class="af-badge af-badge-{kind}">{esc(badge)}</span></div>')
+
+
+def source_list(heading: str, items) -> str:
+    """A short numbered list of the sources cited above: items [(number, title, url)], url may be ""."""
+    if not items:
+        return ""
+    lis = "".join(f'<li value="{n}">' + (f'<a href="{esc(u)}" target="_blank" rel="noopener">{esc(t)}</a>' if u
+                                          else esc(t)) + "</li>" for n, t, u in items)
+    return f'<div class="af-srch">{esc(heading)}</div><ol class="af-srclist">{lis}</ol>'
 
 
 def details(summary: str, inner: str, open_: bool = False) -> str:

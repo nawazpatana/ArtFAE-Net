@@ -124,7 +124,7 @@ MAX_RETRIES = 1            # the SDK's own retries (429, 5xx, 529 overloaded, co
 CANDIDATE_MIN = 0.80       # no confirmed match: index works at least this similar are candidates for the AI model
 ID_MAX_TOKENS = 300        # the identification answer (JSON) is short
 ID_VERSION = "2026-12-18.2"  # bump when ID_SYSTEM, ID_TASK or ID_SCHEMA change: cached identifications are not reused
-PROMPT_VERSION = "2026-12-08.1"  # bump when SYSTEM, the task texts or parsing change: old cached answers are not reused
+PROMPT_VERSION = "2026-12-18.1"  # bump when SYSTEM, the task texts or parsing change: old cached answers are not reused
 ANSWER_CACHE_MAX = 256           # model answers kept in memory (this process only; never written to disk)
 SOURCE_CACHE_MAX = 256           # complete source lookups kept in memory, per artwork (same rules as the answers)
 LLM_TIMEOUT = 180          # seconds for one model request
@@ -133,7 +133,7 @@ WIKIDATA_TIMEOUT = 20      # the SPARQL endpoint often needs 5-10 s for the firs
 WIKIDATA_RETRY_WAIT = 1.0  # seconds before the one retry of a failed Wikidata query
 YEAR_TOLERANCE = 5         # a title shared by several of the artist's works: the work whose inception year is nearest
 #                            to the slug's year, if within this many years and unique
-USER_AGENT = "ArtFAE-Net-demo/1.7 (research prototype; iconological reading)"
+USER_AGENT = "ArtFAE-Net-demo/1.8 (research prototype; iconological reading)"
 WIKIDATA_SPARQL = "https://query.wikidata.org/sparql"
 WIKIDATA_API = "https://www.wikidata.org/w/api.php"  # wbsearchentities: an AI-identified work by its title
 VISION_URL = "https://vision.googleapis.com/v1/images:annotate"  # Google Cloud Vision, WEB_DETECTION (reverse search)
@@ -921,11 +921,12 @@ sentence at the start of Level 2 and continue only with what the documents say.
 
 Write two sections, each starting with its marker on its own line:
 {l2}
-Level 2, iconographic analysis (about 80-150 words): the figures, their attributes, the symbols and the narrative or \
-theme, each identified from the documents and related to what is visible in the image.
+Level 2, iconographic analysis, for an ordinary museum visitor: 3 to 5 short, plain sentences (about 60-100 words, \
+no jargon): who or what is shown, their attributes or symbols, and the story or theme, each identified from the \
+documents and related to what is visible in the image.
 {l3}
-Level 3, iconological interpretation, a short draft (about 80-150 words): patron or commission, place, period, and the \
-devotional or cultural meaning, as far as the documents state them.
+Level 3, iconological interpretation: one short draft paragraph of 2 to 4 plain sentences (about 50-80 words): \
+patron or commission, place, period, and the devotional or cultural meaning, as far as the documents state them.
 {lang}"""
 
 TASK_UNMATCHED = """The artwork was not identified. The only document is the app's automatic Level 1 description.
