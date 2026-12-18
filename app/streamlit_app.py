@@ -146,6 +146,7 @@ def visuals(data: bytes, r: dict) -> dict:
 # ---------------------------------------------------------------- iconography (Panofsky levels 2 and 3)
 ICON_THRESHOLD = icon.threshold(st.secrets)
 ICON_MARGIN = icon.margin(st.secrets)  # top-1 must beat the nearest different artwork by this much
+VISION_KEY = icon.vision_key(st.secrets)  # Google Cloud Vision: reverse image search after the opt-in (optional)
 ICON_PROVIDER = icon.provider(st.secrets)  # Claude with ANTHROPIC_API_KEY (unless ICON_LLM_ENABLED is off); else template
 ICON_LLM = ICON_PROVIDER.name != "template"
 ICON_SOURCES = icon.sources_enabled(st.secrets)  # ICON_SOURCES: Level 2 source lookup, on by default (no tickbox)
@@ -346,6 +347,8 @@ def wikiart_page(example, ident) -> str:
     if example:
         return METADATA[example["file"]].get("source", "")
     a = ident.get("artwork") if ident.get("recognised") else None
+    if a and not a.get("artwork_id") and a.get("found_kind") == "wikiart":  # found by reverse image search
+        return a.get("found_url") or ""
     if not a or not (a.get("url") or a.get("artwork_id")):  # none, or named by the AI model (not in the index)
         return ""
     return a.get("url") or icon.wikiart_url(a["artwork_id"])[0]
@@ -405,6 +408,8 @@ def interpretation_record(r, V, example, ident, data, summary, facts, docs, answ
                 line_id = tr("icon_ai_id_candidate", who=who) + f' ({ident["score"]:.3f})'
             elif via == "ai":
                 line_id = tr("icon_ai_id_checked" if ident.get("verified") else "icon_ai_id_unverified", who=who)
+            elif via == "web":
+                line_id = tr("icon_ai_id_web", site=w.get("found_site") or "", who=who)
             elif ident.get("score") is not None:
                 line_id = tr("icon_match", who=who, score=f'{ident["score"]:.3f}')
             else:
@@ -478,7 +483,7 @@ def provider_label() -> str:
 def ai_privacy() -> str:
     """The privacy sentence for the provider actually configured (upload notice and About page)."""
     if ICON_PROVIDER.name == "anthropic":
-        return tr("privacy_ai_anthropic")
+        return tr("privacy_ai_anthropic") + (" " + tr("privacy_ai_google") if VISION_KEY else "")
     return tr("privacy_ai_template")
 
 
@@ -1107,7 +1112,7 @@ def icon_ai(img, r, V, ident, key, data=None):
     Wikidata); if that request fails, the analysis is not requested either.
     -> (Analysis, documents, failed source names, icon.AiIdent or None when the index confirmed the work)."""
     memo = ss.setdefault("icon_ai", {})
-    k = (key, L, r["mode"], bool(r["prior_correction"]), ICON_PROVIDER.name, ICON_PROVIDER.model)
+    k = (key, L, r["mode"], bool(r["prior_correction"]), ICON_PROVIDER.name, ICON_PROVIDER.model, bool(VISION_KEY))
     if k not in memo:
         art = ident["artwork"]
         model = ICON_PROVIDER.name != "template"
@@ -1117,7 +1122,13 @@ def icon_ai(img, r, V, ident, key, data=None):
             else tr("icon_prog_model", provider=provider_label())
         with st.status(first, expanded=False) as status:  # progress while waiting (the model can take a minute)
             if not ident["recognised"] and model:
-                aiid = icon.identify_unmatched(img, icon.candidates(ident), L, ICON_PROVIDER, image_sha256=sha)
+                web_cands = []
+                if VISION_KEY:  # reverse image search first; skipped quietly when it fails
+                    status.update(label=tr("icon_prog_web"))
+                    web_cands = icon.web_candidates(icon.reverse_search(img, VISION_KEY, sha), icon_index(APP_MODE))
+                    status.update(label=tr("icon_prog_identify", provider=provider_label()))
+                aiid = icon.identify_unmatched(img, web_cands + icon.candidates(ident), L, ICON_PROVIDER,
+                                               image_sha256=sha)
                 if aiid.art:
                     art = dict(aiid.art)
                     status.update(label=tr("icon_prog_sources"))
@@ -1128,7 +1139,7 @@ def icon_ai(img, r, V, ident, key, data=None):
                 status.update(label=tr("icon_prog_done"), state="complete")
                 return memo[k]
             src = icon_sources(art) if art else icon.Sources()
-            if aiid is not None and aiid.via == "ai":  # checked: Wikidata has this title by this artist
+            if aiid is not None and aiid.art and not aiid.art.get("artwork_id"):  # checked: Wikidata has it
                 art["verified"] = aiid.art["verified"] = bool(src.qid)
                 aiid.art["qid"] = src.qid
             if art and model:
@@ -1185,6 +1196,18 @@ def identification_html(ident, example) -> str:
         return (f'<p style="margin:0"><b>{ui.esc(tr("icon_ai_id_candidate", who=who_of(ident["artwork"])))}</b></p>'
                 + p("af-muted", tr("icon_ai_id_candidate_x", score=f'{ident["score"]:.3f}', t=f"{ICON_THRESHOLD:.2f}",
                                    model=ICON_PROVIDER.model)) + reason)
+    if ident.get("via") == "web":  # a reverse-image-search page, confirmed by the model
+        a = ident["artwork"]
+        best = ident.get("index_score")
+        if a.get("artwork_id"):
+            more = tr("icon_ai_id_web_index", score=f"{best:.3f}" if best is not None else "–")
+        elif a.get("qid"):
+            more = tr("icon_ai_id_web_wd", qid=a["qid"])
+        else:
+            more = tr("icon_ai_id_web_page", site=a.get("found_site") or "")
+        return (f'<p style="margin:0"><b>{ui.esc(tr("icon_ai_id_web", site=a.get("found_site") or "", who=who_of(a)))}'
+                f'</b></p>' + p("af-muted", tr("icon_ai_id_web_x", url=a.get("found_url") or "", model=ICON_PROVIDER.model))
+                + p("af-muted", more) + reason)
     if ident.get("via") == "ai":  # named by the model; "verified" when Wikidata has the title by that artist
         best = ident.get("index_score")
         who = who_of(ident["artwork"])
@@ -1245,6 +1268,9 @@ def iconology(r, V, example, key, data=None, img=None):
         consent = False
         if llm:  # opt-in, off by default: nothing is sent to Anthropic unless the box is ticked
             note, label = tr("icon_ai_x_anthropic", model=ICON_PROVIDER.model), tr("icon_ai_opt_in", provider=provider_label())
+            if VISION_KEY:  # the image may also go to Google (reverse image search): say so before the opt-in
+                note += " " + tr("icon_ai_x_google")
+                label = tr("icon_ai_opt_in_google", provider=provider_label())
             with st.container(key="icon_ai_box"):
                 st.markdown(f'<div class="af-note">{ui.esc(note)}</div>', unsafe_allow_html=True)
                 consent = st.checkbox(label, value=False, key=f"icon_ai_{key}", disabled=img is None)

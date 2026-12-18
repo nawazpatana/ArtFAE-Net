@@ -123,7 +123,7 @@ IMAGE_MAX_PX = 1024        # the image sent is downscaled to fit this square (fe
 MAX_RETRIES = 1            # the SDK's own retries (429, 5xx, 529 overloaded, connection), with backoff
 CANDIDATE_MIN = 0.80       # no confirmed match: index works at least this similar are candidates for the AI model
 ID_MAX_TOKENS = 300        # the identification answer (JSON) is short
-ID_VERSION = "2026-12-18.1"  # bump when ID_SYSTEM, ID_TASK or ID_SCHEMA change: cached identifications are not reused
+ID_VERSION = "2026-12-18.2"  # bump when ID_SYSTEM, ID_TASK or ID_SCHEMA change: cached identifications are not reused
 PROMPT_VERSION = "2026-12-08.1"  # bump when SYSTEM, the task texts or parsing change: old cached answers are not reused
 ANSWER_CACHE_MAX = 256           # model answers kept in memory (this process only; never written to disk)
 SOURCE_CACHE_MAX = 256           # complete source lookups kept in memory, per artwork (same rules as the answers)
@@ -133,9 +133,19 @@ WIKIDATA_TIMEOUT = 20      # the SPARQL endpoint often needs 5-10 s for the firs
 WIKIDATA_RETRY_WAIT = 1.0  # seconds before the one retry of a failed Wikidata query
 YEAR_TOLERANCE = 5         # a title shared by several of the artist's works: the work whose inception year is nearest
 #                            to the slug's year, if within this many years and unique
-USER_AGENT = "ArtFAE-Net-demo/1.6 (research prototype; iconological reading)"
+USER_AGENT = "ArtFAE-Net-demo/1.7 (research prototype; iconological reading)"
 WIKIDATA_SPARQL = "https://query.wikidata.org/sparql"
 WIKIDATA_API = "https://www.wikidata.org/w/api.php"  # wbsearchentities: an AI-identified work by its title
+VISION_URL = "https://vision.googleapis.com/v1/images:annotate"  # Google Cloud Vision, WEB_DETECTION (reverse search)
+VISION_TIMEOUT = 20        # seconds for the reverse image search; on timeout it is skipped
+VISION_MAX_RESULTS = 20    # pages with the image asked from Vision
+WEB_CANDIDATES = 3         # reverse-search pages offered to the model as candidates, at most
+MUSEUM_DOMAINS = ("metmuseum.org", "artic.edu", "clevelandart.org", "nga.gov", "rijksmuseum.nl", "louvre.fr",
+                  "britishmuseum.org", "moma.org", "tate.org.uk", "nationalgallery.org.uk", "getty.edu",
+                  "philamuseum.org", "mfa.org", "harvardartmuseums.org", "smk.dk", "musee-orsay.fr", "museodelprado.es",
+                  "uffizi.it", "belvedere.at", "hermitagemuseum.org", "vam.ac.uk", "artmuseum.princeton.edu",
+                  "lacma.org", "si.edu", "albertina.at", "staedelmuseum.de", "nationalmuseum.se",
+                  "nasjonalmuseet.no", "kunsthalle-bremen.de", "khm.at", "smb.museum", "pinakothek.de", "wga.hu")
 WIKIPEDIA_SUMMARY = "https://en.wikipedia.org/api/rest_v1/page/summary/"
 MUSEUMS = {  # Wikidata collection QID -> (name, how the object is found)
     "Q160236": "The Metropolitan Museum of Art",
@@ -663,6 +673,8 @@ def gather_sources(art: dict, get=None) -> Sources:
         out.items += [s] if s else []
     if any(links.get(k) for k in ("met", "artic", "cleveland")):
         out.items += _try(out.failed, "museum", lambda: museum(links, get), [])
+    if not art.get("artwork_id") and art.get("found_url") and art.get("found_kind") in ("wikiart", "museum"):
+        out.items.append(found_page_source(art))  # found by reverse image search: cited, with Wikidata or without
     out.failed = list(dict.fromkeys(out.failed))
     return out
 
@@ -928,6 +940,8 @@ artist, patron, date or place.
 ID_NOTE = {  # build_prompt, for a work the AI model identified from the image (art["identified_by"])
     "candidate": "This identification was made by an AI model, which confirmed from the image one of the image "
                  "index's near matches; the index alone was not sure enough.",
+    "web": "This identification comes from a reverse image search that found the image on a web page (see the "
+           "documents), confirmed by an AI model from the image; it is not an image index match.",
     "checked": "This identification was made by an AI model from the image and then found in Wikidata; it is not an "
                "image index match.",
     "unchecked": "This identification was made by an AI model from the image and could not be checked: no document "
@@ -981,7 +995,8 @@ def build_prompt(level1: str, sources: list, art: dict | None, lang: str) -> tup
         who = f"{art['artist']}, {art['title']}" + (f" ({art['year']})" if art.get("year") else "")
         task = TASK_MATCHED.format(who=who, l2=L2, l3=L3, lang=LANG_NOTE[lang])
         if art.get("identified_by"):  # not an image-index match: say how it was identified, and how sure that is
-            how = "candidate" if art["identified_by"] == "candidate" else "checked" if art.get("verified") else "unchecked"
+            how = art["identified_by"] if art["identified_by"] in ("candidate", "web") else \
+                "checked" if art.get("verified") else "unchecked"
             task = ID_NOTE[how] + "\n" + task
     else:
         task = TASK_UNMATCHED.format(l2=L2, n=len(docs), lang=LANG_NOTE[lang])
@@ -1329,9 +1344,11 @@ def analyse(img, level1: str, sources: list, art: dict | None, lang: str, prov: 
 # itself is then looked up in Wikidata by title and artist (gather_sources), and shown as unverified if not found.
 
 ID_SYSTEM = """You identify artworks from images for an art-history teaching app. You receive one image and, \
-possibly, a numbered list of candidate artworks that an image-similarity search found; similar-looking candidates \
-are often a different work by the same artist, a copy or a work with a similar composition, so check each one \
-against what the image actually shows. Answer only with the JSON object asked for.
+possibly, a numbered list of candidate artworks: web pages on which a reverse image search found this image (with \
+the artist and title read from the page, or only the page title), and works that an image-similarity search over \
+an art index found. A reverse-search page is strong evidence but can still show a different work, and \
+similar-looking index works are often a different work by the same artist, a copy or a similar composition, so \
+check each candidate against what the image actually shows. Answer only with the JSON object asked for.
 - candidate: the number of the candidate that is this very artwork (the same composition and figures, possibly \
 cropped or photographed differently), or 0 if none is.
 - artist, title, date: the artwork's artist, its usual English title and its date, copied from the candidate when \
@@ -1385,10 +1402,15 @@ def candidates(ident: dict) -> list:
 
 def id_prompt(cands: list, lang: str) -> str:
     if cands:
-        lines = "\n".join(f"{i}. {c.get('artist', '')}, {c.get('title', '')}"
-                          + (f" ({c['year']})" if c.get("year") else "") + f" - image similarity {c['score']:.2f}"
-                          for i, c in enumerate(cands, 1))
-        head = "Candidates from the image-similarity search (none was similar enough to be confirmed):\n" + lines
+        def line(i, c):
+            if c.get("found_url"):  # a reverse-image-search hit
+                what = (f"{c['artist']}, {c['title']}" + (f" ({c['year']})" if c.get("year") else "")
+                        if c.get("artist") and c.get("title") else f'page titled "{c.get("page_title") or ""}"')
+                return f"{i}. {what} - reverse image search: the image is on {c['found_url']}"
+            return (f"{i}. {c.get('artist', '')}, {c.get('title', '')}" + (f" ({c['year']})" if c.get("year") else "")
+                    + f" - image similarity {c['score']:.2f}")
+        head = ("Candidates (reverse image search hits, then index works none of which was similar enough to be "
+                "confirmed):\n" + "\n".join(line(i, c) for i, c in enumerate(cands, 1)))
     else:
         head = "Candidates: none (the image-similarity search found nothing close); answer with candidate 0."
     return ID_TASK.format(cands=head, lang_short=ID_LANG.get(lang, ID_LANG["en"]))
@@ -1420,6 +1442,20 @@ def _parse_ident(text: str, cands: list) -> AiIdent:
         k = 0
     if 1 <= k <= len(cands):
         c = dict(cands[k - 1])
+        if c.get("found_url"):  # a reverse-image-search page, confirmed by the model
+            out.via = "web"
+            if c.get("artwork_id"):  # the WikiArt page of a work that is in the index
+                out.art = {**c, "identified_by": "web", "verified": True}
+                return out
+            artist = str(d.get("artist") or "").strip() or c.get("artist") or ""
+            title = str(d.get("title") or "").strip() or c.get("title") or ""
+            if not (artist and title):
+                out.via = ""
+                return out
+            out.art = {"artist": artist, "title": title, "year": str(d.get("date") or "").strip() or c.get("year", ""),
+                       "style": "", "identified_by": "web", "verified": False,
+                       **{k2: c[k2] for k2 in ("found_url", "found_site", "found_kind", "page_title") if c.get(k2)}}
+            return out
         out.via, out.candidate_score = "candidate", c.get("score")
         out.art = {**c, "identified_by": "candidate", "verified": True}
         return out
@@ -1458,3 +1494,206 @@ def identify_unmatched(img, cands: list, lang: str, prov: Provider, client_facto
         while len(_IDENTS) > ANSWER_CACHE_MAX:
             _IDENTS.popitem(last=False)
     return out
+
+
+# --- Reverse image search (Google Cloud Vision WEB_DETECTION), only after the viewer's opt-in ---------------------
+# Asked when the index did not confirm the image, before the identification request: pages showing the same image
+# become candidates for the model (WikiArt first, then museum sites, then Wikipedia / Wikimedia Commons). A missing
+# key or a failed request skips it quietly (the identification then works as without it).
+
+def vision_key(secrets=None) -> str | None:
+    """GOOGLE_VISION_API_KEY: Streamlit secrets first, then the environment; empty counts as missing."""
+    v = None
+    if secrets is not None:
+        try:
+            v = secrets.get("GOOGLE_VISION_API_KEY")
+        except Exception:  # noqa: BLE001
+            v = None
+    if not v:
+        v = os.environ.get("GOOGLE_VISION_API_KEY")
+    return str(v).strip() or None if v else None
+
+
+def http_post_json(url: str, body: dict, headers: dict, timeout: float):
+    """POST JSON -> (HTTP status, parsed JSON or {}). Raises on network errors. Monkeypatched in the tests."""
+    import requests
+    r = requests.post(url, json=body, headers={"User-Agent": USER_AGENT, **headers}, timeout=timeout)
+    try:
+        return r.status_code, r.json()
+    except ValueError:
+        return r.status_code, {}
+
+
+def web_detection(image: bytes, key: str, post=None) -> tuple[dict | None, str]:
+    """One images:annotate request with WEB_DETECTION. -> (webDetection dict, "") or (None, a short reason: the HTTP
+    status and Google's error status, or the exception class). The key goes in the x-goog-api-key header, never in a
+    URL, and is never logged."""
+    body = {"requests": [{"image": {"content": base64.b64encode(image).decode("ascii")},
+                          "features": [{"type": "WEB_DETECTION", "maxResults": VISION_MAX_RESULTS}]}]}
+    try:
+        status, data = (post or http_post_json)(VISION_URL, body, {"x-goog-api-key": key}, VISION_TIMEOUT)
+    except Exception as e:  # noqa: BLE001
+        return None, type(e).__name__
+    err = (data.get("error") or {}) if isinstance(data, dict) else {}
+    first = ((data.get("responses") or [{}])[0] if isinstance(data, dict) else {}) or {}
+    err = err or first.get("error") or {}
+    if status != 200 or err:
+        return None, f"HTTP {status} {err.get('status') or ''}".strip()
+    return first.get("webDetection") or {}, ""
+
+
+def _host(url: str) -> str:
+    m = re.match(r"https?://([^/?#]+)", url or "")
+    return (m.group(1).lower().split("@")[-1].split(":")[0]) if m else ""
+
+
+def page_kind(url: str) -> str:
+    """'wikiart' | 'museum' | 'wiki' (Wikipedia, Wikimedia Commons) | '' for any other site."""
+    h = _host(url)
+    on = lambda d: h == d or h.endswith("." + d)  # noqa: E731
+    if on("wikiart.org"):
+        return "wikiart"
+    if any(on(d) for d in MUSEUM_DOMAINS):
+        return "museum"
+    if on("wikipedia.org") or on("wikimedia.org"):
+        return "wiki"
+    return ""
+
+
+_WIKIART_PAGE = re.compile(r"https?://(?:www\.)?wikiart\.org/[a-z]{2}(?:-[a-z]+)?/([a-z0-9-]+)/([a-z0-9-]+)/?(?:[?#].*)?$")
+_WIKIART_IMAGE = re.compile(r"https?://uploads\d*\.wikiart\.org/(?:\d+/)?images/([a-z0-9-]+)/([a-z0-9-]+?)(?:\(\d+\))?"
+                            r"\.(?:jpe?g|png)(?:!\w+\.(?:jpe?g|png))?$", re.I)
+_SLUG_SKIP = {"all-works", "text-list", "mode", "chronological-view"}
+
+
+def _unslug(slug: str) -> str:
+    words = slug.split("-")
+    return " ".join(w[:1].upper() + w[1:] for w in words if w)
+
+
+def wikiart_parts(url: str, page_title: str = "") -> dict | None:
+    """A WikiArt artwork page or image URL -> {artist, title, year, slug} (slug: "artist-slug/title-slug", as in the
+    ArtEmis artwork IDs). The page title ("Self-Portrait, 1910 - Egon Schiele - WikiArt.org") is used for the names
+    when it has that form; else the URL's slugs. None for an artist or listing page."""
+    m = _WIKIART_PAGE.match(url or "") or _WIKIART_IMAGE.match(url or "")
+    if not m or m.group(2) in _SLUG_SKIP:
+        return None
+    a_slug, t_slug = m.group(1).lower(), m.group(2).lower()
+    y = re.search(r"-(\d{4})$", t_slug)
+    artist, title, year = _unslug(a_slug), _unslug(t_slug[:y.start()] if y else t_slug), y.group(1) if y else ""
+    parts = [x.strip() for x in _strip_html(page_title or "").split(" - ")]
+    if len(parts) >= 3 and parts[-1].lower().startswith("wikiart"):
+        title, artist = " - ".join(parts[:-2]), parts[-2]
+        ty = re.search(r",\s*(?:c\.\s*)?(\d{4})\s*$", title)
+        if ty:
+            title, year = title[:ty.start()].strip(), ty.group(1)
+    return {"artist": artist, "title": title, "year": year, "slug": f"{a_slug}/{t_slug}"}
+
+
+def web_candidates(web: dict | None, index: "Index | None" = None, k: int = WEB_CANDIDATES) -> list:
+    """Pages showing the same image -> candidates for the identification request, best first: WikiArt artwork pages
+    (artist and title from the page; the index row when the work is in the index, by its WikiArt slug), then museum
+    sites, then Wikipedia / Wikimedia Commons (page title only). Pages with only a partial match come after full ones.
+    Each: {found_url, found_site, found_kind, page_title[, artist, title, year][, the index row's fields]}."""
+    if not web:
+        return []
+    rank = {"wikiart": 0, "museum": 1, "wiki": 2}
+    found = []
+    for p in web.get("pagesWithMatchingImages") or []:
+        url = p.get("url") or ""
+        full = bool(p.get("fullMatchingImages"))
+        kind = page_kind(url)
+        imgs = [i.get("url") or "" for i in (p.get("fullMatchingImages") or []) + (p.get("partialMatchingImages") or [])]
+        title, file = _strip_html(p.get("pageTitle") or ""), False
+        if kind == "":  # another site (Pinterest, a blog): a WikiArt image file on it still names the work
+            hit = next((u for u in imgs if _WIKIART_IMAGE.match(u)), None)
+            if not hit:
+                continue
+            kind, url, title, file = "wikiart", hit, "", True  # that site's page title says nothing about the work
+        found.append((rank[kind], file, not full, len(found), kind, url, title))
+    for i in web.get("fullMatchingImages") or []:  # image files on WikiArt's servers, with no page listed
+        u = i.get("url") or ""
+        if _WIKIART_IMAGE.match(u):
+            found.append((0, True, False, len(found), "wikiart", u, ""))
+    out, seen = [], set()  # WikiArt's own pages before bare image files (their page title names the work)
+    for *_, kind, url, title in sorted(found):
+        c = {"found_url": url, "found_site": _host(url).removeprefix("www."), "found_kind": kind, "page_title": title}
+        if kind == "wikiart":
+            parts = wikiart_parts(url, title)
+            if not parts:
+                continue
+            row = index_row_by_slug(index, parts["slug"]) if index is not None else None
+            c.update({k2: parts[k2] for k2 in ("artist", "title", "year")})
+            if row:
+                c.update(row)
+                c["found_site"] = "wikiart.org"
+            key = parts["slug"].rsplit("-", 1)[0] if re.search(r"-\d{4}$", parts["slug"]) else parts["slug"]
+        else:
+            key = url
+        if key in seen:
+            continue
+        seen.add(key)
+        if kind == "wikiart" and c["found_url"].startswith(("http://uploads", "https://uploads")):
+            c["found_url"] = f"https://www.wikiart.org/en/{parts['slug']}"  # cite the artwork's page, not the file
+        out.append(c)
+        if len(out) == k:
+            break
+    return out
+
+
+def index_row_by_slug(index: "Index", slug: str) -> dict | None:
+    """The index row whose ArtEmis ID is "<Style>/<artist-slug>_<title-slug>" for this WikiArt slug, or None."""
+    table = getattr(index, "_by_slug", None)
+    if table is None:
+        table = {}
+        for i, aid in enumerate(index.artwork_ids()):
+            a, t = slugs(aid)
+            table.setdefault(f"{a}/{t}", i)
+        index._by_slug = table
+    i = table.get(slug)
+    return index.row(i) if i is not None else None
+
+
+def found_page_source(art: dict) -> Source:
+    """The page a reverse image search found the image on, as a document the analysis may cite (what it records:
+    the page title, and the artist and title read from it)."""
+    rows = [("Page", art.get("page_title")), ("Title", art.get("title")), ("Artist", art.get("artist")),
+            ("Date", art.get("year"))]
+    text = (f"A reverse image search found this image on {art['found_url']}.\n"
+            + "\n".join(f"{k}: {v}" for k, v in rows if v))
+    name = "WikiArt" if art.get("found_kind") == "wikiart" else art.get("found_site") or "museum"
+    return Source(art.get("found_kind") or "web", f"{name}: {art.get('artist', '')}, {art.get('title', '')}",
+                  art["found_url"], text)
+
+
+_WEB: "OrderedDict[tuple, dict]" = OrderedDict()
+_WEB_LOCK = threading.Lock()
+WEB_VERSION = "2026-12-18.1"
+
+
+def clear_web_cache() -> None:
+    with _WEB_LOCK:
+        _WEB.clear()
+
+
+def reverse_search(img, key: str | None, image_sha256: str | None = None, post=None) -> dict | None:
+    """Google Vision web detection for the image, cached per image (memory, this process; successful answers only).
+    None when there is no key or the request failed (logged with the status only)."""
+    if not key:
+        return None
+    image = jpeg_bytes(img)
+    ck = (image_sha256 or hashlib.sha256(image).hexdigest(), WEB_VERSION)
+    with _WEB_LOCK:
+        if ck in _WEB:
+            _WEB.move_to_end(ck)
+            return copy.deepcopy(_WEB[ck])
+    web, err = web_detection(image, key, post)
+    if web is None:
+        LOG.warning("reverse image search skipped: %s", err)
+        return None
+    LOG.info("reverse image search: %d pages with the image", len(web.get("pagesWithMatchingImages") or []))
+    with _WEB_LOCK:
+        _WEB[ck] = copy.deepcopy(web)
+        while len(_WEB) > ANSWER_CACHE_MAX:
+            _WEB.popitem(last=False)
+    return web

@@ -386,6 +386,25 @@ confidence answer is used:
 | named by the model, not in Wikidata | "Identified by AI, not verified: …"; the prompt tells the model that no document confirms it | none (Level 1 only) |
 | nothing identified (or not opted in) | "Artwork not recognised", the 3 most similar works, possible subjects (CLIP, not verified) | the attribute-based hypotheses below |
 
+**Reverse image search (optional, Google Cloud Vision).** With `GOOGLE_VISION_API_KEY` set (`st.secrets` first, then
+the environment), an image the index did not confirm is first sent, after the same opt-in, to Cloud Vision's
+`images:annotate` with `WEB_DETECTION` (the same JPEG of at most 1024 px; the key goes in the `x-goog-api-key` header,
+never in a URL or the log). The pages that show the image become candidates ahead of the index's near matches, best
+first: WikiArt artwork pages (artist, title and year read from the page title "Title, year - Artist - WikiArt.org",
+else from the URL's slugs; a WikiArt image file on another site, such as Pinterest, names the work too, and a work
+whose WikiArt slug is an ArtEmis ID brings its index row), then museum sites (`MUSEUM_DOMAINS`; the model reads the
+page title), then Wikipedia / Wikimedia Commons; at most `WEB_CANDIDATES = 3`. The model confirms one (or none) in the
+same identification request; a confirmed hit is labelled "Found by reverse image search (wikiart.org), confirmed by
+AI", then goes through the Wikidata check and the cited Level 2/3 flow. The page found (WikiArt or museum) is itself
+a cited document, so a work Wikidata does not know still has a source. Answers are cached per image (memory only,
+successful ones). No key, an HTTP or API error, or a timeout (`VISION_TIMEOUT = 20` s) skips the step quietly (a
+log line with the status only); the identification then works as without it. The opt-in label and note, the upload
+notice and the About page add that the image also goes to Google. Google's Vision data-usage FAQ (last updated
+2026-12-10): online requests are processed in memory and not persisted to disk; the content is not used to train or
+improve Cloud Vision; some request metadata (time, size) is logged temporarily. Cost (cloud.google.com/vision/pricing, checked
+2026-12-18): Web Detection's first 1,000 images a month are free, then US$3.50 per 1,000; one request per image,
+then the cache.
+
 The analysis prompt for an AI-identified work says how it was identified (`ID_NOTE`); for an index match it is
 unchanged. If the identification request fails (rate limit, billing, …) the analysis is not requested and the note
 says why. Identifications are cached like answers (image SHA-256, model, `ID_VERSION`, a hash of the prompt with
@@ -437,6 +456,7 @@ and fill in the key. On Streamlit Community Cloud, paste the same line into the 
 
 ```toml
 ANTHROPIC_API_KEY = "sk-ant-..."   # the opt-in AI analysis (Claude)
+# GOOGLE_VISION_API_KEY = "AIza..." # optional: reverse image search (Google Cloud Vision) after the same opt-in
 # ICON_LLM_ENABLED = "off"         # keep the key, switch the AI analysis off
 # ICON_SOURCES = "off"             # on by default: Level 2 looks up published sources (never the image)
 # ICON_MATCH_THRESHOLD = 0.95

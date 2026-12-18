@@ -176,8 +176,10 @@ def no_real_network(monkeypatch):
     # in the developer's secrets file is never used by a test
     monkeypatch.setenv("ICON_LLM_ENABLED", "off")  # the AI analysis is off unless a test turns it on
     monkeypatch.setenv("ANTHROPIC_API_KEY", "")   # and no key from the environment
+    monkeypatch.setenv("GOOGLE_VISION_API_KEY", "")  # nor a Google Vision key (reverse image search)
     icon.clear_answer_cache()
     icon.clear_ident_cache()
+    icon.clear_web_cache()
     icon.clear_source_cache()
     monkeypatch.setattr(icon, "WIKIDATA_RETRY_WAIT", 0)
     monkeypatch.setattr(icon, "MAX_RETRIES", 0)  # the real-SDK tests: no retries, no backoff sleeps

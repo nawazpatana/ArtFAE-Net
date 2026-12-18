@@ -50,7 +50,7 @@ def adam_web(calls, found=True, creator="Michelangelo"):
             hits = [{"id": "Q99999"}, {"id": "Q500242"}] if found and "Creation of Adam" in params["search"] else []
             return {"search": hits}
         q = params.get("query", "")
-        if url == icon.WIKIDATA_SPARQL and "wdt:P170 ?c" in q:
+        if url == icon.WIKIDATA_SPARQL and "VALUES ?i" in q and "wdt:P170 ?c" in q:  # wikidata_search's check
             calls.append((url, q))
             e = "http://www.wikidata.org/entity/"
             return {"results": {"bindings": [
@@ -242,11 +242,15 @@ def upload_app(monkeypatch, claude):
     monkeypatch.setenv("ICON_SOURCES", "on")
     st.cache_data.clear()
 
-    def start(ident, lang="en", found=True, opt_in=True, wrap=lambda get: get):
+    def start(ident, lang="en", found=True, opt_in=True, wrap=lambda get: get, vision=None):
+        """vision: a fake for icon.http_post_json; with it, a Google Vision test key is set too."""
         calls = []
         monkeypatch.setattr(icon, "http_get", wrap(adam_web(calls, found=found)))
         monkeypatch.setattr(icon, "match", lambda *a, **k: ident)
         at = with_claude(AppTest.from_file(str(ROOT / "app" / "streamlit_app.py"), default_timeout=900), monkeypatch)
+        if vision is not None:
+            at.secrets["GOOGLE_VISION_API_KEY"] = "vision-test-key"
+            monkeypatch.setattr(icon, "http_post_json", vision)
         at.run()
         if lang != "en":
             at.radio(key="lang").set_value(lang).run()

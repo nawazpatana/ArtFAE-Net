@@ -26,3 +26,7 @@ def _no_real_anthropic_client(monkeypatch):
         def refuse(key):
             raise AssertionError("a test tried to build a real Anthropic client")
         monkeypatch.setattr(icon, "_client", refuse)
+    if icon is not None:  # no module sees another's cached answers or source lookups (memory caches, per process)
+        for name in ("clear_answer_cache", "clear_ident_cache", "clear_web_cache", "clear_source_cache"):
+            if hasattr(icon, name):
+                getattr(icon, name)()
