@@ -820,6 +820,15 @@ def card_html(r, compact=False):
                           dispersed=dispersed, compact=compact, colon=tr("colon"))
 
 
+def viewers_vs_model_html(r, example):
+    """Under the result card, gallery examples only: the ArtEmis viewers' top choice (as on the gallery card) next
+    to the model's top prediction."""
+    vt, top = example["annotator_top"], r["top"]
+    text = tr("viewers_vs_model", viewers=emo(vt), vpct=f'{example["annotators"][vt] * 100:.0f}%',
+              model=emo(top), mpct=f'{float(r["probs"].max()) * 100:.1f}%')
+    return f'<div class="af-vsline">{ui.esc(text)}</div>'
+
+
 def settings_html(r):
     prior = tr("on") if r["prior_correction"] else tr("off")
     text = tr("settings_line", model=tr("model_" + r["mode"]), prior=prior, version=core.APP_VERSION)
@@ -874,6 +883,8 @@ def results(data, img, r, example):
                     st.markdown(ui.framed_artwork(artwork_uri(data), tr("alt_upload")), unsafe_allow_html=True)
         with right:  # the card and the full distribution, next to the artwork and above everything else
             st.markdown(card_html(r), unsafe_allow_html=True)
+            if example:  # the gallery card shows the viewers' choice: name both, so the two numbers don't clash
+                st.markdown(viewers_vs_model_html(r, example), unsafe_allow_html=True)
             st.markdown(settings_html(r), unsafe_allow_html=True)
             st.markdown(f'<div class="af-section" style="margin-top:.4rem">{ui.esc(tr("distribution"))}</div>',
                         unsafe_allow_html=True)
@@ -1293,12 +1304,17 @@ def iconology(r, V, example, key, data=None, img=None):
         if llm:  # opt-in, off by default: nothing is sent to Anthropic (or Google) unless the box is ticked
             note = tr("icon_ai_x_anthropic", model=ICON_PROVIDER.model)
             label = tr("icon_ai_opt_in")
+            points = [tr("icon_ai_pt_send"), tr("icon_ai_pt_train"), tr("icon_ai_pt_paid"),
+                      tr("icon_ai_pt_personal"), tr("icon_ai_pt_nothing")]
             if VISION_KEY:  # the image may also go to Google (reverse image search): say so before the opt-in
                 note += " " + tr("icon_ai_x_google")
                 label = tr("icon_ai_opt_in_google")
-            with st.container(key="icon_ai_box"):
+                points.insert(1, tr("icon_ai_pt_google"))
+            with st.container(key="icon_ai_box", border=True):  # short lines; the full wording under "Details"
+                st.markdown(ui.optin_card(tr("icon_ai_card_h"), points), unsafe_allow_html=True)
                 consent = st.checkbox(label, value=False, key=f"icon_ai_{key}", disabled=img is None)
-                st.markdown(f'<p class="af-caption af-optin-x">{ui.esc(note)}</p>', unsafe_allow_html=True)
+                with st.expander(tr("icon_ai_details"), expanded=False):
+                    st.markdown(f'<p class="af-caption af-optin-x">{ui.esc(note)}</p>', unsafe_allow_html=True)
         elif ICON_PROVIDER.reason == "no_key":  # configured for Claude but no key: say so, then the sources' Level 2
             st.markdown(ui.caption(tr("icon_ai_no_key")), unsafe_allow_html=True)
         # the default (no model): the sources are looked up straight away, titles and artists only, never the image

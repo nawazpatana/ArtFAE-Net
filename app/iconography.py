@@ -133,7 +133,7 @@ WIKIDATA_TIMEOUT = 20      # the SPARQL endpoint often needs 5-10 s for the firs
 WIKIDATA_RETRY_WAIT = 1.0  # seconds before the one retry of a failed Wikidata query
 YEAR_TOLERANCE = 5         # a title shared by several of the artist's works: the work whose inception year is nearest
 #                            to the slug's year, if within this many years and unique
-USER_AGENT = "ArtFAE-Net-demo/1.8 (research prototype; iconological reading)"
+USER_AGENT = "ArtFAE-Net-demo/1.9 (research prototype; iconological reading)"
 WIKIDATA_SPARQL = "https://query.wikidata.org/sparql"
 WIKIDATA_API = "https://www.wikidata.org/w/api.php"  # wbsearchentities: an AI-identified work by its title
 VISION_URL = "https://vision.googleapis.com/v1/images:annotate"  # Google Cloud Vision, WEB_DETECTION (reverse search)

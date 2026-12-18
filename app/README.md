@@ -132,6 +132,9 @@ JPEG decoding uses (both sides stay at least 512 px), never written to disk, and
     (with "Not sure" and "Other…"); and a box for that interpretation. Nothing of Level 3 is stored on the server
     or logged; "Download my interpretation" hands the artwork, Level 1, the Level 2 sources, the chosen answers and
     the text to the viewer's browser as a PDF (fpdf2 with Noto Sans TC, `app/assets/fonts/`) or a .txt file.
+    Gallery cards say "Viewers chose: …" (the ArtEmis annotators' top emotion); on an example's page a line under
+    the result card names both, e.g. "Real viewers chose: Something else (60%) · Model predicts: Contentment
+    (25.9%)" (1.9.0), so the card's and the page's numbers don't seem to disagree.
     Levels 2 and 3 are written for ordinary viewers (1.8.0): a top card with the title, artist · date and one
     status badge ("Matched in collection", "Identified by AI, checked on Wikidata", "Identified by AI, not
     verified", "Not identified"); Level 2 as 3-5 plain sentences with small superscript numbers and a short
@@ -344,8 +347,10 @@ languages; e.g. "Who was the portrait made for?" → Sitter / Family / Instituti
 are at that moment, and keeps nothing on the server. Without fpdf2 only the text file is offered.
 
 **AI analysis (Claude, opt-in).** With an Anthropic API key configured (`ANTHROPIC_API_KEY`, read from
-`st.secrets` first, then the environment), Level 2 shows a tickbox, off by default: "Send this image to an AI model
-(Anthropic Claude, claude-haiku-5-5) for Level 2/3 analysis". Nothing goes to Anthropic until the viewer ticks it.
+`st.secrets` first, then the environment), Level 2 shows a small card "AI analysis (optional, off by default)" (1.9.0):
+five short lines (what is sent, not used for training / deleted within 30 days, paid by the project, no personal
+images, nothing sent unless ticked), the tickbox "Use AI to identify and explain this artwork (sends the image to
+Anthropic)", and the full wording under a collapsed "Details". Nothing goes to Anthropic until the viewer ticks it.
 The model ID is `CLAUDE_MODEL` in `app/iconography.py`, the one place to change it. `ICON_LLM_ENABLED = "off"` (or
 `false`, `0`, `no`) switches the analysis off without removing the key; the test suite does so.
 
@@ -446,7 +451,7 @@ account is out of credit or at its limit; 429 too many requests; 500/529 overloa
 `refusal`) the model declined. They are logged to stderr with the status, error type and request ID only, never
 the key or the prompt. Without the `anthropic` package the box still works and reports a service error.
 
-**Privacy.** The opt-in text says what is sent and that, under Anthropic's commercial terms, API inputs and outputs
+**Privacy.** The opt-in's "Details" text says what is sent and that, under Anthropic's commercial terms, API inputs and outputs
 are not used for training by default and are deleted within 30 days unless Anthropic must keep them longer (for
 example to enforce its Usage Policy, or by law); checked 2026-12-18 on privacy.claude.com ("Is my data used for
 model training?", "How long do you store my organization's data?"). Re-check before a study.

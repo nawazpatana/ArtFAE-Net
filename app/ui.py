@@ -330,6 +330,13 @@ div[data-testid="stTabs"] {{ margin-top: .8rem; }}
 .st-key-icon_l3 [data-testid="stRadio"] [role="radiogroup"] {{ flex-wrap: wrap; gap: .2rem .9rem; }}
 .af-footer {{ margin: 3rem 0 0 0; padding: 1rem 0 .4rem 0; border-top: 1px solid var(--af-border); color: var(--af-muted);
     font-size: .9rem; line-height: 1.5; text-align: center; }}
+.af-vsline {{ font-size: .95rem; line-height: 1.5; margin: -.4rem 0 .8rem 0; padding: .35rem .7rem; border-radius: 8px;
+    background: var(--af-track); }}
+.af-optin {{ padding-bottom: .9rem; }}  /* Streamlit pulls the checkbox up 1rem */
+.af-optin h6 {{ font-size: 1rem; font-weight: 600; margin: 0 0 .3rem 0; padding: 0; }}
+.af-optin ul {{ margin: 0 0 0 1.1rem; padding: 0; font-size: .92rem; line-height: 1.45; color: var(--af-text); }}
+.af-optin li {{ margin: .05rem 0; }}
+.st-key-icon_ai_box {{ gap: .45rem; }}
 .af-settings {{ color: var(--af-muted); font-size: 1rem; margin: -.4rem 0 .9rem 0; line-height: 1.5; }}
 [class*="st-key-cmp_grid"] {{ display: grid !important; gap: 1.3rem !important; align-items: start; }}
 .st-key-cmp_grid_2 {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }}
@@ -735,6 +742,12 @@ def status_card(title: str, who: str, badge: str, kind: str) -> str:
     assert kind in BADGES, kind
     return (f'<div class="af-summary"><h5>{esc(title)}</h5>' + (f'<p class="who">{esc(who)}</p>' if who else "")
             + f'<span class="af-badge af-badge-{kind}">{esc(badge)}</span></div>')
+
+
+def optin_card(heading: str, points) -> str:
+    """The AI opt-in's short lines (the full wording goes under a "Details" expander)."""
+    return (f'<div class="af-optin"><h6>{esc(heading)}</h6><ul>'
+            + "".join(f"<li>{esc(p)}</li>" for p in points) + "</ul></div>")
 
 
 def source_list(heading: str, items) -> str:
