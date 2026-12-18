@@ -238,6 +238,34 @@ def viewer_link(url: str):
     return memo[url]
 
 
+def artist_guess_of(example, ident) -> dict | None:
+    """The artist guess (icon.artist_guess) for an upload that nothing identified, else None."""
+    if example or ident.get("recognised"):
+        return None
+    return ident.get("artist_guess")
+
+
+def artist_sources(g: dict) -> list:
+    """[(title, url)] for an artist guess: the artist's Wikipedia article (zh-TW when there is one, in Chinese) and
+    Wikidata item, found by WikiArt artist ID (only the artist ID is sent); else the WikiArt artist page. Looked up
+    once per artist in this session, also when Wikidata does not answer (no retry on every rerun)."""
+    memo = ss.setdefault("icon_artist", {})
+    if g["artist_slug"] not in memo:
+        page = None
+        if ICON_SOURCES:
+            try:
+                page = icon.artist_page(g["artist_slug"])
+            except Exception as e:  # noqa: BLE001  Wikidata unreachable: the WikiArt artist page instead
+                LOG.warning("artist page: Wikidata lookup failed (%s)", type(e).__name__)
+        memo[g["artist_slug"]] = page
+    page, name = memo[g["artist_slug"]], g["artist"]
+    if not page:
+        return [(tr("icon_artist_src_wikiart", artist=name), f"https://www.wikiart.org/en/{g['artist_slug']}")]
+    wp = page["zhwiki"].replace("/wiki/", "/zh-tw/", 1) if L == "zh" and page["zhwiki"] else page["enwiki"]
+    return ([(tr("icon_artist_src_wp", artist=name), wp)] if wp else []) + \
+        [(tr("icon_artist_src_wd", artist=name, qid=page["qid"]), page["wikidata"])]
+
+
 def icon_lookup(ident: dict, key: str):  # key: the image's, plus the viewer's link if any
     """The works Level 2 reports on, with their sources: the identified artwork, else the CLIP top-k most similar
     WikiArt works. Looked up once per image (session memory); called when Level 2 is shown (no tickbox).
@@ -422,7 +450,8 @@ def interpretation_record(r, V, example, ident, data, summary, facts, docs, answ
                 line_id = tr("icon_match_exact", who=who)
             art.append((tr("dl_ident"), line_id))
         else:
-            art.append((tr("dl_ident"), tr("icon_not_recognised")))
+            g = artist_guess_of(example, ident)
+            art.append((tr("dl_ident"), tr("icon_artist_guess", artist=g["artist"]) if g else tr("icon_not_recognised")))
         if data is not None:
             art.append((tr("dl_sha"), hashlib.sha256(data).hexdigest()))
     a = dict(zip(inf.NAMES, r["attrs"]))
@@ -1250,14 +1279,18 @@ def identification_html(ident, example, wikidata_down: bool = False) -> str:
         return (f'<p style="margin:0"><b>{ui.esc(tr("icon_match", who=who_of(a), score=score))}</b></p>'
                 f'<p class="af-muted" style="margin:.2rem 0 0 0">{ui.esc(tr("icon_match_x", t=t, m=m, n=n))}</p>'
                 + nxt_html + artemis_note(a))
+    g = artist_guess_of(example, ident)
+    guess = (p("af-muted", tr("icon_artist_how", n=g["n"], of=g["of"], min=f"{icon.ARTIST_MIN:.2f}", artist=g["artist"]))
+             + "".join(p("af-muted", f'· {who_of(w)} ({w["score"]:.3f})') for w in g["works"])) if g else ""
     if ident.get("reason") == "margin":  # close enough, but another artwork is almost as close
-        return (f'<p class="af-muted" style="margin:.2rem 0 0 0">'
+        return guess + (f'<p class="af-muted" style="margin:.2rem 0 0 0">'
                 f'{ui.esc(tr("icon_not_recognised_margin", score=f"{ident['score']:.3f}", m=f"{ICON_MARGIN:.2f}"))}</p>'
                 + nxt_html + f'<p class="af-muted" style="margin:.2rem 0 0 0">{ui.esc(tr("icon_not_recognised_tip"))}</p>')
     if icon_index(APP_MODE) is None:  # no index (gallery, cloud_live, or not built): a better image would not help
-        return f'<p class="af-muted" style="margin:.2rem 0 0 0">{ui.esc(tr("icon_no_index"))}</p>'
-    return (f'<p class="af-muted" style="margin:.2rem 0 0 0">{ui.esc(tr("icon_not_recognised_x", t=f"{ICON_THRESHOLD:.2f}"))}</p>'
-            f'<p class="af-muted" style="margin:.2rem 0 0 0">{ui.esc(tr("icon_not_recognised_tip"))}</p>')
+        return guess + f'<p class="af-muted" style="margin:.2rem 0 0 0">{ui.esc(tr("icon_no_index"))}</p>'
+    why = tr("icon_not_recognised_artist_x" if g else "icon_not_recognised_x", t=f"{ICON_THRESHOLD:.2f}")
+    return guess + (f'<p class="af-muted" style="margin:.2rem 0 0 0">{ui.esc(why)}</p>'
+                    f'<p class="af-muted" style="margin:.2rem 0 0 0">{ui.esc(tr("icon_not_recognised_tip"))}</p>')
 
 
 def artemis_note(a: dict) -> str:
@@ -1412,8 +1445,11 @@ def iconology(r, V, example, key, data=None, img=None):
         # ---- Level 2: the card, then 3-5 plain sentences and their sources (or, not identified, one sentence)
         summary = summary_parts(example, ident, recorded_genre(works))
         badge = badge_kind(example, ident)
+        guess = artist_guess_of(example, ident)
         if summary:
             card = ui.status_card(summary[0], summary[1], tr(f"icon_badge_{badge}"), badge)
+        elif guess:  # not identified, but most of the closest works are by one artist: a guess, not a match
+            card = ui.status_card(tr("icon_artist_guess", artist=guess["artist"]), "", tr("icon_badge_artist"), "artist")
         else:
             card = ui.status_card(tr("icon_not_recognised"), "", tr("icon_badge_none"), "none")
         l2 = card + (icon_ai_status(analysis, detail_too=False) if analysis is not None else "")
@@ -1430,6 +1466,10 @@ def iconology(r, V, example, key, data=None, img=None):
                 items.append((len(items) + 1, tr("icon_link_source", site=ident["artwork"].get("found_site") or "")
                               if ident.get("via") == "link" else tr("icon_source"), page))
             l2 += body + ui.source_list(tr("icon_sources_h"), items)
+        elif guess:
+            l2 += (f'<p class="af-plain">{ui.esc(tr("icon_artist_line", n=guess["n"], of=guess["of"], artist=guess["artist"], min=f"{icon.ARTIST_MIN:.2f}"))}</p>'
+                   + ui.source_list(tr("icon_sources_h"), [(i + 1, t, u) for i, (t, u) in enumerate(artist_sources(guess))])
+                   + f'<p class="af-caption">{ui.esc(tr("icon_nr_tip"))}</p>' + possible_subjects_line(subs))
         else:
             l2 += (f'<p class="af-plain">{ui.esc(tr("icon_nr_line"))}</p>'
                    + f'<p class="af-caption">{ui.esc(tr("icon_nr_tip"))}</p>' + possible_subjects_line(subs))

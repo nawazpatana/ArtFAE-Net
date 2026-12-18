@@ -123,6 +123,9 @@ THINKING = {"type": "disabled"}  # no thinking tokens, so all MAX_OUTPUT_TOKENS 
 IMAGE_MAX_PX = 1024        # the image sent is downscaled to fit this square (fewer image tokens)
 MAX_RETRIES = 1            # the SDK's own retries (429, 5xx, 529 overloaded, connection), with backoff
 CANDIDATE_MIN = 0.80       # no confirmed match: index works at least this similar are candidates for the AI model
+ARTIST_TOP = 5             # no confirmed match: if ARTIST_SHARED of the ARTIST_TOP most similar distinct works (each >=
+ARTIST_SHARED = 3          # ARTIST_MIN) are by one artist, the page says "Probably by <artist> (not verified)"
+ARTIST_MIN = 0.80
 ID_MAX_TOKENS = 300        # the identification answer (JSON) is short
 ID_VERSION = "2026-12-18.3"  # bump when ID_SYSTEM, ID_TASK or ID_SCHEMA change: cached identifications are not reused
 PROMPT_VERSION = "2026-12-18.2"  # bump when SYSTEM, the task texts or parsing change: old cached answers are not reused
@@ -134,7 +137,7 @@ WIKIDATA_TIMEOUT = 20      # the SPARQL endpoint often needs 5-10 s for the firs
 WIKIDATA_RETRY_WAIT = 1.0  # seconds before the one retry of a failed Wikidata query
 YEAR_TOLERANCE = 5         # a title shared by several of the artist's works: the work whose inception year is nearest
 #                            to the slug's year, if within this many years and unique
-USER_AGENT = "ArtFAE-Net-demo/1.11 (research prototype; iconological reading)"
+USER_AGENT = "ArtFAE-Net-demo/1.12 (research prototype; iconological reading)"
 WIKIDATA_SPARQL = "https://query.wikidata.org/sparql"
 WIKIDATA_API = "https://www.wikidata.org/w/api.php"  # wbsearchentities: an AI-identified work by its title
 VISION_URL = "https://vision.googleapis.com/v1/images:annotate"  # Google Cloud Vision, WEB_DETECTION (reverse search)
@@ -339,11 +342,34 @@ def match(index: Index | None, embedding, thresh: float, min_gap: float = DEFAUL
         e = E[c].astype(np.float32)
         if all(float(E[p].astype(np.float32) @ e) < DUPLICATE_SIM for p in picked):
             picked.append(c)
-        if len(picked) == k:
+        if len(picked) == max(k, ARTIST_TOP):
             break
+    rows = [index.row(c, float(s[c])) for c in picked]
     return {"recognised": reason is None, "score": score, "artwork": index.row(i, score) if reason is None else None,
-            "next": nxt, "gap": gap, "reason": reason,
-            "neighbours": [index.row(c, float(s[c])) for c in picked]}
+            "next": nxt, "gap": gap, "reason": reason, "neighbours": rows[:k],
+            "artist_guess": artist_guess(rows[:ARTIST_TOP]) if reason is not None else None}
+
+
+def artist_slug(artwork_id: str) -> str:
+    """"Fauvism/abraham-manievich_camden-1923" -> "abraham-manievich" (WikiArt's artist ID)."""
+    return (artwork_id or "").split("/", 1)[-1].partition("_")[0]
+
+
+def artist_guess(rows: list) -> dict | None:
+    """No confirmed match: {"artist", "artist_slug", "n", "of", "works"} when at least ARTIST_SHARED of these rows (the
+    ARTIST_TOP most similar distinct works, most similar first) with score >= ARTIST_MIN are by one artist (by
+    WikiArt artist ID), else None. works: that artist's rows among them. A guess about the artist only."""
+    top = rows[:ARTIST_TOP]
+    by: dict = {}
+    for r in top:
+        a = artist_slug(r.get("artwork_id", ""))
+        if a and (r.get("score") or 0) >= ARTIST_MIN:
+            by.setdefault(a, []).append(r)
+    best = max(by.values(), key=len, default=[])
+    if len(best) < ARTIST_SHARED:
+        return None
+    return {"artist": best[0].get("artist") or artist_slug(best[0]["artwork_id"]), "artist_slug":
+            artist_slug(best[0]["artwork_id"]), "n": len(best), "of": len(top), "works": best}
 
 
 def known(example: dict) -> dict:
@@ -766,6 +792,34 @@ def cached_sources(art: dict, get=None) -> Sources:
 def clear_source_cache() -> None:
     with _SOURCES_LOCK:
         _SOURCES.clear()
+        _ARTISTS.clear()
+
+
+_ARTISTS: dict = {}  # artist slug -> artist_page() result (also None: not on Wikidata); answered lookups only
+
+
+def artist_page(slug: str, get=None) -> dict | None:
+    """The artist of an artist guess on Wikidata, by WikiArt artist ID (P6002): {"qid", "label", "wikidata",
+    "enwiki", "zhwiki"} (Wikipedia URLs "" when there is no article), None when Wikidata has no such artist.
+    Sends the artist ID only. Raises when Wikidata cannot be reached (not remembered, so the next request retries)."""
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,120}", slug or ""):
+        return None
+    with _SOURCES_LOCK:
+        if slug in _ARTISTS:
+            return _ARTISTS[slug]
+    rows = _sparql(f'''SELECT ?c ?l ?en ?zh WHERE {{ ?c wdt:P6002 "{slug}" .
+        OPTIONAL {{ ?c rdfs:label ?l . FILTER(LANG(?l) = "en") }}
+        OPTIONAL {{ ?en schema:about ?c ; schema:isPartOf <https://en.wikipedia.org/> }}
+        OPTIONAL {{ ?zh schema:about ?c ; schema:isPartOf <https://zh.wikipedia.org/> }} }} LIMIT 1''',
+                   _retry_wikidata(get or http_get))
+    out = None
+    if rows and _val(rows[0], "c"):
+        q = _qid(_val(rows[0], "c"))
+        out = {"qid": q, "label": _val(rows[0], "l"), "wikidata": f"https://www.wikidata.org/wiki/{q}",
+               "enwiki": _val(rows[0], "en"), "zhwiki": _val(rows[0], "zh")}
+    with _SOURCES_LOCK:
+        _ARTISTS[slug] = out
+    return out
 
 
 # ---------------------------------------------------------------- possible subjects (CLIP zero-shot, local)

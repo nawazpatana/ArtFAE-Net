@@ -252,6 +252,42 @@ Some of that set's metadata is poor (1,991 "artists" are not names, e.g. "11.7.0
 1924 Manievich charcoal self-portrait, which is on no WikiArt list, 0.770 → 0.788 (Vrubel, Self Portrait): not
 identified.
 
+**Whole artists from WikiArt (1.12.0).** `scripts/add_wikiart_artists.py SLUG [SLUG …]` reads each artist's WikiArt
+listing (`/en/<slug>/mode/all-paintings?json=2`, page by page: title, year, page URL, image), each artwork page (its
+first style) and the full-size image, embeds them with the same encoder and merges them into the local index: a work
+already there (same page slug, or the same artist + title without year or "(n)") is skipped, except that a 256 × 256
+`Artificio/WikiArt` copy gets the full-size embedding and the real WikiArt URL; an image ≥ 0.95 similar to any entry
+(the same picture under another name) is skipped; anything else is appended as a WikiArt-only work. robots.txt is
+read and obeyed (with its Crawl-delay if longer), requests are 2 s apart, and the listing, pages, images and
+embeddings are cached in `data/features/wikiart_artists/` (a rerun makes no requests); the previous index is kept
+there once as `wikiart_index.pre_artists.npz`. Run for `abraham-manievich` on 2026-12-18: 52 works listed, 0 new,
+11 upgraded from 256 × 256, 41 already in the index (106 requests); the index still has 117,712 works (61 by
+Manievich: 43 ArtEmis, 18 WikiArt only) and is 170,992,952 bytes (SHA-256 `cac82fdb…3ac2`).
+
+Six Manievich uploads (the WikiArt full-size images; best score, identified at ≥ 0.95 with gap ≥ 0.02):
+
+| image | 49k (Cloud) | 117k before | 117k after |
+| --- | ---: | ---: | ---: |
+| Destruction of the Ghetto, Kiev (1919) | 0.796 no | 0.884 no (256 × 256 copy) | **1.000** yes |
+| Birch Trees (1911) | 0.825 no | 1.000 yes | 1.000 yes |
+| Early Spring (1913) | 0.807 no | 1.000 yes | 1.000 yes |
+| Camden (1923) | 1.000 yes | 1.000 yes | 1.000 yes |
+| Untitled (1925) | 1.000 yes | 1.000 yes | 1.000 yes |
+| Portrait of the Artist's Wife (1929) | 1.000 yes | 1.000 yes | 1.000 yes |
+
+**Artist fallback (1.12.0).** When an upload is not identified but at least 3 of its 5 most similar distinct works,
+each with similarity ≥ 0.80, are by one artist (by WikiArt artist ID; `icon.artist_guess`, constants `ARTIST_TOP`,
+`ARTIST_SHARED`, `ARTIST_MIN`), the card says "Probably by <artist> (not verified)" (badge "Artist guess, not
+verified"; zh-TW 「可能是 <artist> 的作品（未經核實）」). Level 2 says it is a guess about the artist only and lists
+the artist's Wikipedia article (zh-TW article in Chinese when there is one) and Wikidata item, found by WikiArt artist
+ID (P6002; only the artist ID is sent, `icon.artist_page`); if Wikidata does not answer, the WikiArt artist page.
+"How this was found" lists the artist's works among the 5 with their scores; the download record says the same.
+Otherwise the page still says "Not identified". Measured on 5,000 works of the extended index that are not in the 49k
+index, queried against the 49k index (seed 0): the rule fires for 20.6 % of the unidentified uploads and names the
+right artist in 72.2 % of those (729/1,010). Stricter settings: 3 of 5 at ≥ 0.85, 9.2 % / 85.4 %; 4 of 5 at ≥ 0.80,
+13.0 % / 86.1 %; 4 of 5 at ≥ 0.85, 6.8 % / 92.8 %. It does not fire for the three Manievich images the 49k index
+misses, nor for the charcoal self-portrait (fewer than 3 Manievich works at ≥ 0.80 among the top 5).
+
 **On Streamlit Cloud.** In `cloud_live` the app downloads a compact copy of the index at startup from the public
 Hugging Face dataset [`nawazishpatana/artfae-wikiart-index`](https://huggingface.co/datasets/nawazishpatana/artfae-wikiart-index):
 `wikiart_index_cloud.npz`, 71,176,230 bytes, the same 49,011 float16 embeddings plus title, artist, year, style and

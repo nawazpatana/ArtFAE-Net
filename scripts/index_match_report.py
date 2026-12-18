@@ -35,6 +35,9 @@ def main():
             m = icon.match(idx, g, icon.DEFAULT_THRESHOLD, icon.DEFAULT_MARGIN, k=a.k)
             verdict = "identified" if m["recognised"] else f"not identified ({m['reason']})"
             print(f"  {Path(p).name} ({len(idx):,} works): best {m['score']:.4f}, gap {m['gap']:.4f} -> {verdict}")
+            if m.get("artist_guess"):
+                g = m["artist_guess"]
+                print(f"    artist guess: probably by {g['artist']} ({g['n']} of the top {g['of']} at >= {icon.ARTIST_MIN})")
             for n in m["neighbours"]:
                 print(f"    {n['score']:.4f}  {n['artist']} - {n['title']} ({n.get('year', '')})"
                       f"  [{n.get('source', 'artemis?')}]  {n['artwork_id']}")
