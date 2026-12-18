@@ -305,6 +305,33 @@ works of the extended index that are not in the 49k index, queried against the 4
 It does not fire for the three Manievich images the 49k index misses, nor for the charcoal self-portrait; the one
 wrong 1.12.0 guess on a centre crop of Manievich's Autumn Day (Nicholas Roerich, 3 of 5 at 0.81) no longer fires.
 
+**Curated works not on WikiArt (1.14.0).** `scripts/extra_works.csv` lists artworks that are on no WikiArt page
+(columns `wikidata_id, image_url, artist, title, date`); `scripts/add_extra_works.py` merges them into the local
+index. Each row is first checked against its Wikidata item: the item must record a creator (P170) sharing a name word
+with the row's artist, the same inception year (P571) when it records one, and, for a Wikimedia Commons image, that
+file as its image (P18); a row that fails is reported and not added. The image (a Commons file page, Special:FilePath
+or upload.wikimedia.org URL, resolved through the Commons API and checked against Commons' SHA-1) is embedded with
+the same encoder as the index and added as source `wikidata`, artwork ID `Wikidata/<artist-slug>_<QID>` (so the
+artist fallback still counts it) and the Wikidata item as its URL. No duplicates: the same QID is updated in place,
+and an image ≥ 0.95 similar to any index entry is skipped. Answers, images and embeddings are cached in
+`data/features/extra_works/` (the previous index is kept there once as `wikiart_index.pre_extra.npz`); requests are
+1 s apart. An upload identified as such a work gets the badge "Matched in collection, checked on Wikidata" (zh-TW
+「與館藏作品相符，已經 Wikidata 核對」), the note that it is not on WikiArt, and its Wikidata item (not a WikiArt page) as
+the source of Level 2. First row: Abraham Manievich, *Self-Portrait* (1924, charcoal, Q124151522, Commons
+"Abraham Manievich. Self-Portrait.jpg", public domain). The local index then has 117,713 works (80,031 ArtEmis,
+37,681 WikiArt only, 1 Wikidata), 170,994,433 bytes, SHA-256 `b79bdb2a40c63b8194d3ef47660e710ea754287fe8b46e9a00872833b295f231`.
+Best score (identified at ≥ 0.95 with gap ≥ 0.02; Pinterest-size copies made from the Commons file, JPEG quality 80):
+
+| image | before | after |
+| --- | ---: | ---: |
+| Commons file (1024 px) | 0.788 no | **0.998** yes |
+| 736 px wide | 0.782 no | **0.984** yes |
+| 474 px wide (a pin; `tests/fixtures/manievich_self_portrait_pin474.jpg`) | 0.803 no | **0.987** yes |
+| 474 px, 5 % cropped off each side, quality 75 | 0.786 no | **0.958** yes |
+| 236 px wide (a grid thumbnail) | 0.781 no | 0.948 no (gap 0.166) |
+
+Streamlit Cloud gets the work only once this index is uploaded to the dataset and `CLOUD_INDEX` is re-pinned.
+
 **On Streamlit Cloud.** In `cloud_live` the app downloads the index at startup from the public
 Hugging Face dataset [`nawazishpatana/artfae-wikiart-index`](https://huggingface.co/datasets/nawazishpatana/artfae-wikiart-index):
 since 1.13.0 `wikiart_index_full.npz`, 170,992,952 bytes, the extended index itself (117,712 float16 embeddings:

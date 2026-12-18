@@ -151,7 +151,7 @@ def merge(rows: list[dict], E: np.ndarray, low_res: set, works: list[dict], embs
     by_slug, by_key = {}, {}
     for i, r in enumerate(rows):
         a, _, t = r["artwork_id"].split("/", 1)[-1].partition("_")
-        if a == artist:
+        if a == artist and r.get("source") != "wikidata":  # curated works (add_extra_works.py): by picture only
             by_slug.setdefault(t, i)
             by_key.setdefault(work_key(a, t), i)
             by_key.setdefault(work_key(a, slug(r["title"])), i)

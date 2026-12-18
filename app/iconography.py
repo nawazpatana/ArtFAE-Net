@@ -411,6 +411,15 @@ def match(index: Index | None, embedding, thresh: float, min_gap: float = DEFAUL
             "artist_guess": artist_guess(rows[:ARTIST_TOP]) if reason is not None else None}
 
 
+def curated_qid(art: dict) -> str | None:
+    """The Wikidata item of an index work added from the curated list (scripts/add_extra_works.py: source
+    "wikidata", artwork_id "Wikidata/<artist-slug>_<QID>"); None for any other work."""
+    if not art or art.get("source") != "wikidata":
+        return None
+    q = (art.get("artwork_id") or "").rsplit("_", 1)[-1]
+    return q if re.fullmatch(r"Q[1-9]\d*", q) else None
+
+
 def artist_slug(artwork_id: str) -> str:
     """"Fauvism/abraham-manievich_camden-1923" -> "abraham-manievich" (WikiArt's artist ID)."""
     return (artwork_id or "").split("/", 1)[-1].partition("_")[0]
@@ -781,7 +790,11 @@ def gather_sources(art: dict, get=None) -> Sources:
     """All the sources for a recognised artwork (an index row, or a work the AI model identified: artist, title,
     year, no artwork_id). Never raises; unreachable sources are listed in .failed."""
     get = _retry_wikidata(get or http_get)
-    if art.get("artwork_id"):  # a work in the index: its WikiArt entry, and Wikidata by its WikiArt ID or title
+    if curated_qid(art):  # an index work from the curated list (not on WikiArt): its Wikidata item, checked when added
+        out = Sources([])
+        qid = curated_qid(art)
+        artist_qid = (_try(out.failed, "Wikidata", lambda: _from_wikidata(qid, get), None) or {}).get("link_artist_qid")
+    elif art.get("artwork_id"):  # a work in the index: its WikiArt entry, and Wikidata by its WikiArt ID or title
         out = Sources([wikiart_source(art)])
         qid, artist_qid = _try(out.failed, "Wikidata", lambda: wikidata_link(art, get), (None, None))
         if not qid and "Wikidata" not in out.failed:  # WikiArt's title ("Sistine Chapel Ceiling Creation of Adam"):
@@ -801,7 +814,7 @@ def gather_sources(art: dict, get=None) -> Sources:
     if qid:
         src, links = _try(out.failed, "Wikidata", lambda: wikidata_facts(qid, get), (None, {}))
         out.items += [src] if src else []
-        if art.get("artwork_id") and links.get("wikiart") and "/" in links["wikiart"]:  # WikiArt's own ID
+        if art.get("artwork_id") and not curated_qid(art) and links.get("wikiart") and "/" in links["wikiart"]:
             w = out.items[0]
             w.url = f"https://www.wikiart.org/en/{quote(links['wikiart'], safe='/')}"
             w.title = w.title.replace(" (artist page; the artwork's own page is not known)", "")

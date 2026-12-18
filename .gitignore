@@ -49,6 +49,7 @@ Data/
 *.jpeg
 *.png
 !app/assets/examples/*.jpg
+!tests/fixtures/*.jpg
 # manifests with ArtEmis-derived label columns (n_*, p_*, present_*)
 experiments/runs/revision_B/fresh_holdout/holdout.csv
 experiments/runs/revision_B/fresh_holdout/holdout_candidates.csv

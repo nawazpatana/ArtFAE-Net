@@ -399,6 +399,8 @@ def wikiart_page(example, ident) -> str:
         return a.get("found_url") or ""
     if not a or not (a.get("url") or a.get("artwork_id")):  # none, or named by the AI model (not in the index)
         return ""
+    if icon.curated_qid(a):  # from the curated list: not on WikiArt (its URL is the Wikidata item)
+        return ""
     return a.get("url") or icon.wikiart_url(a["artwork_id"])[0]
 
 
@@ -1328,7 +1330,17 @@ def artemis_note(a: dict) -> str:
         return f'<p class="af-muted" style="margin:.2rem 0 0 0">{ui.esc(tr("icon_in_artemis", n=a["n_votes"]))}</p>'
     if a.get("source") == "wikiart":
         return f'<p class="af-muted" style="margin:.2rem 0 0 0">{ui.esc(tr("icon_wikiart_only"))}</p>'
+    if icon.curated_qid(a):
+        return f'<p class="af-muted" style="margin:.2rem 0 0 0">{ui.esc(tr("icon_wikidata_only", qid=icon.curated_qid(a)))}</p>'
     return ""
+
+
+def badge_label(example, ident, kind: str) -> str:
+    """The badge's text; an index match from the curated list (checked on Wikidata when added) says so."""
+    a = ident.get("artwork") if ident and ident.get("recognised") else None
+    if kind == "matched" and not example and not ident.get("via") and icon.curated_qid(a):
+        return tr("icon_badge_matched_wd")
+    return tr(f"icon_badge_{kind}")
 
 
 def badge_kind(example, ident) -> str:
@@ -1476,7 +1488,7 @@ def iconology(r, V, example, key, data=None, img=None):
         badge = badge_kind(example, ident)
         guess = artist_guess_of(example, ident)
         if summary:
-            card = ui.status_card(summary[0], summary[1], tr(f"icon_badge_{badge}"), badge)
+            card = ui.status_card(summary[0], summary[1], badge_label(example, ident, badge), badge)
         elif guess:  # not identified, but most of the closest works are by one artist: a guess, not a match
             card = ui.status_card(tr("icon_artist_guess", artist=guess["artist"]), "", tr("icon_badge_artist"), "artist")
         else:
