@@ -480,35 +480,81 @@ def _name_words(s: str) -> set:
     return {w for w in re.findall(r"[a-z]+", _plain(s)) if len(w) >= 4}
 
 
-def wikidata_search(art: dict, get) -> tuple[str | None, str | None]:
-    """(artwork QID, artist QID) for a work identified by the AI model (no WikiArt ID): Wikidata items whose label or
-    alias matches the title (wbsearchentities, best first), kept only if their creator (P170) shares a name word with
-    the artist ("Michelangelo" = "Michelangelo Buonarroti"); when the date gives a year and several remain, the one
-    whose inception is nearest. None when nothing matches: the identification is then not verified."""
-    title, artist = (art.get("title") or "").strip(), (art.get("artist") or "").strip()
-    if not title or not _name_words(artist):
+# WikiArt files many works under the place they are in: "Sistine Chapel Ceiling Creation of Adam". The place goes
+# before a Wikidata search (case-sensitive: a capitalised place name, then Chapel/Church/...; "Interior of a Church" stays).
+_PLACE_PREFIX = re.compile(r"^(?:[A-Z][\w'’.]*\s+){1,3}(?:Chapel|Cathedral|Basilica|Church|Palace|Stanza|Loggia)"
+                           r"(?:\s+(?:Ceiling|Vault|Frescoes?|Walls?)\b)?(?!\s+(?:Ceiling|Vault|Frescoes?|Walls?)\b)"
+                           r"[\s:,;–—-]+(?=[A-Za-z])")
+_TITLE_DATE = re.compile(r"\(\d+\)|\b(?:c\.\s*|ca\.\s*)?\d{3,4}(?:\s*[-–]\s*\d{2,4})?s?\b")
+
+
+def clean_title(title: str) -> str:
+    """A WikiArt title as Wikidata would label the work: the place prefix, dates, "(n)" and punctuation dropped.
+    "Sistine Chapel Ceiling: Creation of Adam, 1510" -> "Creation of Adam". Never empty when the title is not."""
+    t = _TITLE_DATE.sub(" ", _PLACE_PREFIX.sub("", (title or "").strip()))
+    t = " ".join(re.sub(r"[^\w'’]+", " ", t).replace("_", " ").split())
+    return t or " ".join(re.sub(r"[^\w'’]+", " ", title or "").split())
+
+
+def _fulltext_ids(text: str, get) -> list:
+    """Items with a creator (P170) found by Wikidata's full-text search for the artist and title; best effort."""
+    try:
+        hits = get(WIKIDATA_API, {"action": "query", "list": "search", "srsearch": f"{text} haswbstatement:P170",
+                                  "srlimit": 10, "srnamespace": 0, "format": "json"})
+        hits = ((hits or {}).get("query") or {}).get("search") or []
+    except Exception:  # noqa: BLE001 - the label search alone is enough
+        return []
+    return [h["title"] for h in hits if isinstance(h, dict) and re.fullmatch(r"Q[1-9]\d*", str(h.get("title", "")))]
+
+
+def wikidata_search(art: dict, get, strict: bool = False) -> tuple[str | None, str | None]:
+    """(artwork QID, artist QID) for a work named by title and artist (no Wikidata link): Wikidata items whose label
+    or alias matches the cleaned title (clean_title; wbsearchentities, best first), then items found by a full-text
+    search for artist + cleaned title. Kept only if their creator (P170) shares a name word with the artist
+    ("Michelangelo" = "Michelangelo Buonarroti"); full-text hits also need every content word of the title in their
+    label. When the date gives a year and several remain, the one whose inception is nearest.
+    strict (an index work that Wikidata does not link by its WikiArt ID): the label must have the same content words
+    as the cleaned title, and the work must be the only one (or the one nearest the year). None when nothing matches:
+    the identification is then not verified."""
+    title, artist = clean_title(art.get("title") or ""), (art.get("artist") or "").strip()
+    want_t = _title_words(title)
+    if not want_t or not _name_words(artist):
         return None, None
     hits = get(WIKIDATA_API, {"action": "wbsearchentities", "search": title, "language": "en", "uselang": "en",
                               "type": "item", "limit": 10, "format": "json"}).get("search", [])
     ids = [h["id"] for h in hits if re.fullmatch(r"Q[1-9]\d*", h.get("id", ""))]
+    labelled = set(ids)
+    ids += [q for q in _fulltext_ids(f"{title} {artist}", get) if q not in labelled]
     if not ids:
         return None, None
-    rows = _sparql(f'''SELECT ?i ?c ?cl (YEAR(?d) AS ?y) WHERE {{ VALUES ?i {{ {" ".join("wd:" + q for q in ids)} }}
-        ?i wdt:P170 ?c . ?c rdfs:label ?cl . FILTER(LANG(?cl) = "en") OPTIONAL {{ ?i wdt:P571 ?d }} }}''', get)
+    rows = _sparql(f'''SELECT ?i ?c ?cl ?il (YEAR(?d) AS ?y) WHERE {{ VALUES ?i {{ {" ".join("wd:" + q for q in ids)} }}
+        ?i wdt:P170 ?c . ?c rdfs:label ?cl . FILTER(LANG(?cl) = "en")
+        OPTIONAL {{ ?i rdfs:label ?il . FILTER(LANG(?il) = "en") }} OPTIONAL {{ ?i wdt:P571 ?d }} }}''', get)
     want = _name_words(artist)
     ok: dict = {}  # QID -> (artist QID, inception years)
     for b in rows:
-        if want & _name_words(_val(b, "cl")):
-            q = _qid(_val(b, "i"))
-            ys = ok.setdefault(q, (_qid(_val(b, "c")), set()))[1]
-            ys.update({int(_val(b, "y"))} if re.fullmatch(r"-?\d+", _val(b, "y")) else set())
-    order = [q for q in ids if q in ok]  # wbsearchentities' order: the best title match first
+        if not want & _name_words(_val(b, "cl")):
+            continue
+        q = _qid(_val(b, "i"))
+        label = _title_words(clean_title(_val(b, "il"))) if _val(b, "il") else None
+        if strict and label != want_t:
+            continue
+        if q not in labelled and not (label is not None and want_t <= label):
+            continue
+        ys = ok.setdefault(q, (_qid(_val(b, "c")), set()))[1]
+        ys.update({int(_val(b, "y"))} if re.fullmatch(r"-?\d+", _val(b, "y")) else set())
+    order = [q for q in ids if q in ok]  # wbsearchentities' order (the best title match first), then full text
     if not order:
         return None, None
-    m = re.search(r"\d{3,4}", art.get("year") or "")
+    m = re.search(r"\d{3,4}", str(art.get("year") or ""))
     if m and len(order) > 1:
         y0 = int(m.group(0))
-        order.sort(key=lambda q: min((abs(y - y0) for y in ok[q][1]), default=9999))
+        dist = {q: min((abs(y - y0) for y in ok[q][1]), default=9999) for q in order}
+        order.sort(key=dist.get)
+        if strict and dist[order[0]] == dist[order[1]]:
+            return None, None
+    elif strict and len(order) > 1:
+        return None, None
     return order[0], ok[order[0]][0]
 
 
@@ -650,6 +696,12 @@ def gather_sources(art: dict, get=None) -> Sources:
     if art.get("artwork_id"):  # a work in the index: its WikiArt entry, and Wikidata by its WikiArt ID or title
         out = Sources([wikiart_source(art)])
         qid, artist_qid = _try(out.failed, "Wikidata", lambda: wikidata_link(art, get), (None, None))
+        if not qid and "Wikidata" not in out.failed:  # WikiArt's title ("Sistine Chapel Ceiling Creation of Adam"):
+            try:                                       # search by artist + cleaned title, same creator, same words
+                qid, aq = wikidata_search(art, get, strict=True)
+                artist_qid = artist_qid or aq
+            except Exception:  # noqa: BLE001 - the WikiArt link lookup already worked; this is a bonus
+                qid = None
     elif art.get("link_qid"):  # the viewer's link named the Wikidata item (a Wikipedia or Wikidata page)
         out = Sources([])
         qid, artist_qid = art["link_qid"], art.get("link_artist_qid")

@@ -354,6 +354,13 @@ a work whose label has the same content words in another order (at least two; "t
 ignored) and exactly the WikiArt year is accepted, if it is the only one: this links the Cranach example
 ("Arrest of Christ", 1538) to Wikidata's "Christ's Arrest", 1538 (Q27981564, Kunsthistorisches Museum, GG 860;
 its Wikidata image matches the gallery image at CLIP similarity 0.951) and changes none of the other 11 examples.
+Since 1.11.1, when none of that finds the work, the WikiArt title is cleaned (a place prefix such as "Sistine Chapel
+Ceiling", dates, "(n)" and punctuation dropped: `icon.clean_title`) and searched on Wikidata by label
+(wbsearchentities) and by artist + title (full-text search, `haswbstatement:P170`). A hit counts only if its creator
+shares a name word with the artist and its English label has the same content words as the cleaned title, and only
+if it is the one work (or the one nearest the year). "Sistine Chapel Ceiling Creation of Adam" (Michelangelo) → The
+Creation of Adam, Q500242, so the Adam crop (a candidate at 0.929) shows "Identified by AI, checked on Wikidata".
+Works named by the AI model use the same cleaned search (full-text hits need every title word in their label).
 Wikidata queries get 20 s and one retry (the
 first query often takes 5-10 s); other sources 8 s. Complete lookups are cached in memory per artwork (at most 256);
 a lookup with a failed source is not cached (the page says which sources were unavailable).

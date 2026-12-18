@@ -1515,7 +1515,7 @@ def _full_mode_upload_checks(AppTest, sent, monkeypatch):
     m = re.search(r"Identified as: Amedeo Modigliani — Portrait of Paul Alexandre \(1909\) \(similarity ([01]\.\d{3})\)", html)
     assert m and float(m.group(1)) >= icon.DEFAULT_THRESHOLD
     assert ai_box(at) == [] and sent == []  # no tickbox: the lookup runs by default
-    assert looked and all(u == icon.WIKIDATA_SPARQL for u, _ in looked)
+    assert looked and all(u in (icon.WIKIDATA_SPARQL, icon.WIKIDATA_API) for u, _ in looked)  # API: title search
     assert all(len(str(p)) < 2000 for _, p in looked)  # queries, not image data
     assert escape(i18n.t("en", "icon_ai_x_template")) in html
     assert escape(i18n.t("en", "icon_not_recognised_tip")) not in html

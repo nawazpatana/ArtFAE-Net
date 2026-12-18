@@ -151,3 +151,112 @@ def test_an_identified_work_is_not_in_its_own_similar_works_list(upload_app, cla
     how = how_of(at, lang)
     similar = how.split(escape(i18n.t(lang, "icon_sum_similar")))[1]
     assert "Portrait of Paul Alexandre" not in similar and "New Work" in similar
+
+
+# --- Wikidata for WikiArt titles: "Sistine Chapel Ceiling Creation of Adam" is "The Creation of Adam" (Q500242) -----
+
+ADAM_ROW = {"artwork_id": "High_Renaissance/michelangelo_sistine-chapel-ceiling-creation-of-adam-1510",
+            "artist": "Michelangelo", "title": "Sistine Chapel Ceiling Creation of Adam", "year": "1510",
+            "style": "High Renaissance", "score": None, "source": "artemis"}
+E = "http://www.wikidata.org/entity/"
+
+
+def wd_web(calls, label_hits=("Q500242", "Q3696830"), fulltext_hits=(), works=None):
+    """Wikidata only: no WikiArt ID link (P6002), the label search (exact cleaned title only), the full-text search,
+    the creator + label check. works: QID -> (creator QID, creator name, English label, inception year)."""
+    works = works or {"Q500242": ("Q5592", "Michelangelo", "The Creation of Adam", "1512"),
+                      "Q3696830": ("Q1", "Jacopo della Quercia", "Creation of Adam", "1425"),
+                      "Q102218999": ("Q5577", "Salvador Dalí", "The Creation of Adam", "1964")}
+
+    def get(url, params=None):
+        params = params or {}
+        if url == icon.WIKIDATA_API:
+            calls.append(("api", params.get("action"), params.get("search") or params.get("srsearch")))
+            if params.get("action") == "wbsearchentities":
+                return {"search": [{"id": q} for q in label_hits] if params["search"] == "Creation of Adam" else []}
+            assert "haswbstatement:P170" in params["srsearch"] and "Michelangelo" in params["srsearch"]
+            return {"query": {"search": [{"title": q} for q in fulltext_hits]}}
+        q = params.get("query", "")
+        calls.append(("sparql", q))
+        if "VALUES ?i" in q and "wdt:P170 ?c" in q:
+            ids = re.findall(r"wd:(Q\d+)", q)
+            return {"results": {"bindings": [
+                {"i": {"value": E + i}, "c": {"value": E + works[i][0]}, "cl": {"value": works[i][1]},
+                 "il": {"value": works[i][2]}, "y": {"value": works[i][3]}} for i in ids if i in works]}}
+        if "VALUES ?p" in q:  # the work's facts
+            return {"results": {"bindings": [{"p": {"value": "http://www.wikidata.org/prop/direct/P571"},
+                                              "v": {"value": "1512-01-01T00:00:00Z"}}]}}
+        return {"results": {"bindings": []}}  # P6002 lookups: nothing
+    return get
+
+
+@pytest.mark.parametrize("title, clean", [
+    ("Sistine Chapel Ceiling Creation of Adam", "Creation of Adam"),
+    ("Sistine Chapel Ceiling: Creation of Adam, 1510", "Creation of Adam"),
+    ("Sistine Chapel Ceiling the Flood 1512", "the Flood"),
+    ("Brancacci Chapel - Tribute Money", "Tribute Money"),
+    ("Christ's Arrest, c. 1538", "Christ's Arrest"),
+    ("Self-Portrait (2)", "Self Portrait"),
+    ("Sistine Chapel Ceiling", "Sistine Chapel Ceiling"),        # nothing after the place: kept
+    ("Interior of a Church at Night", "Interior of a Church at Night"),  # not a place prefix
+])
+def test_clean_title(title, clean):
+    assert icon.clean_title(title) == clean
+
+
+def test_wikiart_title_is_found_by_its_cleaned_title_and_creator():
+    calls = []
+    assert icon.wikidata_search(ADAM_ROW, wd_web(calls), strict=True) == ("Q500242", "Q5592")  # not della Quercia
+    assert ("api", "wbsearchentities", "Creation of Adam") in calls  # the place prefix and the date are not searched
+
+
+def test_full_text_search_with_the_artist_finds_it_when_the_label_search_does_not():
+    calls = []
+    got = icon.wikidata_search(ADAM_ROW, wd_web(calls, label_hits=(), fulltext_hits=("Q102218999", "Q500242")),
+                               strict=True)
+    assert got == ("Q500242", "Q5592")  # the Dalí has the same title but another creator
+    assert ("api", "query", "Creation of Adam Michelangelo haswbstatement:P170") in calls
+
+
+def test_a_full_text_hit_needs_the_titles_words():
+    works = {"Q7": ("Q5592", "Michelangelo", "David", "1504")}  # same artist, another work
+    get = wd_web([], label_hits=(), fulltext_hits=("Q7",), works=works)
+    assert icon.wikidata_search(ADAM_ROW, get) == (None, None)
+    assert icon.wikidata_search(ADAM_ROW, get, strict=True) == (None, None)
+
+
+def test_strict_refuses_an_ambiguous_title():
+    works = {"Q8": ("Q5592", "Michelangelo", "Creation of Adam", ""), "Q9": ("Q5592", "Michelangelo", "Creation of Adam", "")}
+    get = wd_web([], label_hits=("Q8", "Q9"), works=works)
+    assert icon.wikidata_search({**ADAM_ROW, "year": ""}, get, strict=True) == (None, None)
+    assert icon.wikidata_search({**ADAM_ROW, "year": ""}, get)[0] == "Q8"  # an AI-named work: the best label match
+
+
+def test_sources_for_the_index_row_fall_back_to_the_cleaned_title():
+    src = icon.gather_sources(ADAM_ROW, wd_web([]))
+    assert src.qid == "Q500242" and "Wikidata" not in src.failed
+    assert src.items[0].kind == "wikiart"
+
+
+def test_no_fallback_search_when_wikidata_is_unreachable():
+    calls = []
+
+    def down(url, params=None):
+        calls.append(url)
+        raise ConnectionError("offline")
+    src = icon.gather_sources(ADAM_ROW, down)
+    assert src.qid is None and "Wikidata" in src.failed
+    assert icon.WIKIDATA_API not in calls
+
+
+@needs_clip
+@pytest.mark.parametrize("lang", LANGS)
+def test_app_adam_candidate_is_checked_on_wikidata(upload_app, claude, lang):
+    """The Adam crop (0.929 in the extended index, a candidate): confirmed by the model, then Wikidata Q500242."""
+    from test_ai_identification import badge, id_json
+    claude.id_text = id_json(1, "Michelangelo", "The Creation of Adam", "1512", "high", "God reaching to Adam.")
+    at, _ = upload_app(unmatched(0.929, 0.84, rows=[ADAM_ROW, ART, {**ART, "artwork_id": "x/y"}]), lang,
+                       wrap=lambda get: wd_web([]))
+    html, how = level2(at), how_of(at, lang)
+    assert badge(lang, "ai_checked") in html and badge(lang, "ai_unverified") not in html
+    assert "https://www.wikidata.org/wiki/Q500242" in html + how
