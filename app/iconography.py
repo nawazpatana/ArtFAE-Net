@@ -1,5 +1,6 @@
 """Levels 2 and 3 of the iconological reading (after Panofsky): identify the artwork, suggest possible subjects, gather
-sources and write Level 2 from them (templates; an LLM draft only behind the ICON_LLM_ENABLED flag, off by default).
+sources and write Level 2 from them (templates), and, if the viewer opts in, a cited Level 2 and a draft Level 3 from
+Claude (Anthropic API).
 
 No Streamlit, no torch: the app calls these functions and owns caching, session state and the opt-in.
 
@@ -20,20 +21,24 @@ No Streamlit, no torch: the app calls these functions and owns caching, session 
 3. Level 2    compose_level2(): cited sentences in English or Traditional Chinese (i18n.py) from the sources of the
               identified artwork, or of the CLIP top-k most similar WikiArt works when the image is not identified.
               No model, no network beyond the source lookups; the image never leaves the server.
-4. LLM draft  Disabled unless ICON_LLM_ENABLED is true (environment or Streamlit secrets). The code is kept:
-              analyse(): one request to the configured provider (provider()):
-                gemini   Google Gemini API (google-genai SDK), key GEMINI_API_KEY; the default
-                ollama   a local Ollama vision model over its HTTP API (ICON_OLLAMA_URL, ICON_OLLAMA_MODEL)
-                template no model (no key, ICON_LLM_PROVIDER=none, or the model failed): Level 2 is assembled from
-                         the Wikidata / Iconclass / Wikipedia / museum facts, with no Level 3 draft
+4. LLM draft  analyse(): one request to the provider (provider()), sent only after the viewer ticks the opt-in box:
+                anthropic  Claude through the Anthropic API (anthropic SDK), model CLAUDE_MODEL, key ANTHROPIC_API_KEY
+                           (Streamlit secrets, then the environment). On whenever a key is set, unless
+                           ICON_LLM_ENABLED is "off"/"false"/"0"/"no".
+                template   no model (no key, ICON_LLM_ENABLED off, or the request failed): Level 2 is assembled from
+                           the Wikidata / Iconclass / Wikipedia / museum facts, with no Level 3 draft
+              Cost guards: MAX_OUTPUT_TOKENS per answer, thinking off, the image at most IMAGE_MAX_PX, SYSTEM + image
+              prompt-cached, and every complete answer kept in memory by image SHA-256 + prompt (_ANSWERS), so a rerun
+              or another session asking the same thing is not billed again.
               The sources go into the prompt as numbered documents and the model must end each factual sentence
               with [n] citations, or [image] for what is only visible; parse_cited() turns them into links and marks
               passages without either. check_segments() then re-marks a sentence that cites the Level 1 description
               for more than it contains as [image], shows an [image] sentence that names a figure or subject as
               uncited, and flags emotion estimates worded as viewers' feelings.
 
-Network calls happen only inside gather_sources() (artwork titles and artists, never the image) and analyse() (LLM
-flag only), and the app calls them only after the user ticks the opt-in box.
+Network calls happen only inside gather_sources() (artwork titles and artists, never the image) and analyse() (the
+image, its Level 1 text and the sources, to Anthropic), and the app calls analyse() only after the viewer ticks the
+opt-in box.
 """
 from __future__ import annotations
 
@@ -57,7 +62,7 @@ import numpy as np
 import core
 import i18n
 
-LOG = logging.getLogger("artfae.iconography")  # model errors: status and the service's message, never keys or prompts
+LOG = logging.getLogger("artfae.iconography")  # model errors: status, error type and request ID, never keys or prompts
 _LAST_ERROR = threading.local()  # per session thread: the last model error's status (e.g. "HTTP 404 NOT_FOUND")
 INDEX_FILE = core.ASSETS / "wikiart_index.npz"
 # Provisional. Calibrated on the index (scripts/build_wikiart_index.py --calibrate) and on perturbed copies of the 12
@@ -108,23 +113,23 @@ def iconclass_url(notation: str) -> str:
     to logged-in Iconclass users only."""
     return f"{ICONCLASS_URL}en/{quote(notation, safe='')}"
 MAX_ICONCLASS = 5      # Iconclass notations looked up per artwork
-PROVIDERS = ("gemini", "ollama", "template")
-GEMINI_MODEL = "gemini-3.6-flash"  # stable Flash, multimodal (ai.google.dev models page, 2026-12-05)
-OLLAMA_MODEL = "qwen2.5vl"
-OLLAMA_URL = "http://localhost:11434"
-MAX_OUTPUT_TOKENS = 8192   # Gemini counts thinking tokens against this
+PROVIDERS = ("anthropic", "template")
+CLAUDE_MODEL = "claude-haiku-5-5"  # the one place to change the model (Anthropic model ID, no date suffix)
+MAX_OUTPUT_TOKENS = 800    # per answer (Level 2 + the Level 3 draft): a cost cap; a longer answer is cut off
+THINKING = {"type": "disabled"}  # no thinking tokens, so all MAX_OUTPUT_TOKENS go to the answer (Haiku 5.5: allowed
+#                                  at its default effort, medium)
+IMAGE_MAX_PX = 1024        # the image sent is downscaled to fit this square (fewer image tokens)
+MAX_RETRIES = 1            # the SDK's own retries (429, 5xx, 529 overloaded, connection), with backoff
 PROMPT_VERSION = "2026-12-08.1"  # bump when SYSTEM, the task texts or parsing change: old cached answers are not reused
 ANSWER_CACHE_MAX = 256           # model answers kept in memory (this process only; never written to disk)
 SOURCE_CACHE_MAX = 256           # complete source lookups kept in memory, per artwork (same rules as the answers)
-THINKING_LEVEL = "LOW"           # Gemini thinking: lower latency (MINIMAL / LOW / MEDIUM / HIGH)
-BUSY_RETRY_WAIT = 3.0            # Gemini 500/503 ("high demand"): one retry after this many seconds
 LLM_TIMEOUT = 180          # seconds for one model request
 TIMEOUT = 8  # seconds per HTTP request (Wikipedia, museums)
 WIKIDATA_TIMEOUT = 20      # the SPARQL endpoint often needs 5-10 s for the first query
 WIKIDATA_RETRY_WAIT = 1.0  # seconds before the one retry of a failed Wikidata query
 YEAR_TOLERANCE = 5         # a title shared by several of the artist's works: the work whose inception year is nearest
 #                            to the slug's year, if within this many years and unique
-USER_AGENT = "ArtFAE-Net-demo/1.4 (research prototype; iconological reading)"
+USER_AGENT = "ArtFAE-Net-demo/1.5 (research prototype; iconological reading)"
 WIKIDATA_SPARQL = "https://query.wikidata.org/sparql"
 WIKIPEDIA_SUMMARY = "https://en.wikipedia.org/api/rest_v1/page/summary/"
 MUSEUMS = {  # Wikidata collection QID -> (name, how the object is found)
@@ -770,13 +775,13 @@ def block_notations(blocks_sources: list) -> list:
     return list(dict.fromkeys(out))
 
 
-# ---------------------------------------------------------------- 3. generate (only with ICON_LLM_ENABLED)
+# ---------------------------------------------------------------- 3. generate (Claude; only after the opt-in)
 @dataclass
 class Provider:
-    name: str              # "gemini" | "ollama" | "template"
+    name: str               # "anthropic" | "template"
     model: str = ""
-    key: str | None = None  # Gemini only; never shown
-    url: str = ""           # Ollama only
+    key: str | None = field(default=None, repr=False)  # Anthropic only; never shown, logged or put in a repr
+    reason: str = ""        # template only: "off" (ICON_LLM_ENABLED off) | "no_key" (no ANTHROPIC_API_KEY) | ""
 
 
 def _setting(name: str, secrets=None, default=None):
@@ -790,10 +795,24 @@ def _setting(name: str, secrets=None, default=None):
     return default if v in (None, "") else str(v)
 
 
+def api_key(secrets=None) -> str | None:
+    """ANTHROPIC_API_KEY: Streamlit secrets (.streamlit/secrets.toml locally, the app's Secrets on Streamlit Cloud)
+    first, then the environment. An empty value counts as missing."""
+    v = None
+    if secrets is not None:
+        try:
+            v = secrets.get("ANTHROPIC_API_KEY")
+        except Exception:  # noqa: BLE001  (no secrets.toml)
+            v = None
+    if not v:
+        v = os.environ.get("ANTHROPIC_API_KEY")
+    return str(v).strip() or None if v else None
+
+
 def llm_enabled(secrets=None) -> bool:
-    """ICON_LLM_ENABLED (environment, then Streamlit secrets): "1", "true", "yes" or "on" turn the LLM draft on.
-    Off by default: Level 2 is then written from the sources by templates and nothing is sent to a model."""
-    return (_setting("ICON_LLM_ENABLED", secrets, "") or "").strip().lower() in ("1", "true", "yes", "on")
+    """ICON_LLM_ENABLED (environment, then Streamlit secrets): on unless "0", "false", "no" or "off". It switches the
+    AI analysis off without removing the key; the tests set it off (tests/conftest.py) unless a test is about it."""
+    return (_setting("ICON_LLM_ENABLED", secrets, "on") or "").strip().lower() not in ("0", "false", "no", "off")
 
 
 def sources_enabled(secrets=None) -> bool:
@@ -804,18 +823,14 @@ def sources_enabled(secrets=None) -> bool:
 
 
 def provider(secrets=None) -> Provider:
-    """The template (no model) unless ICON_LLM_ENABLED is on. Then ICON_LLM_PROVIDER: "gemini" (default), "ollama" or
-    "none"; Gemini without GEMINI_API_KEY, "none" and any unknown value mean the template."""
+    """Claude (CLAUDE_MODEL) when an API key is set and ICON_LLM_ENABLED is not off; else the template, with the
+    reason ("off" or "no_key") so the page can say why there is no AI analysis."""
     if not llm_enabled(secrets):
-        return Provider("template")
-    name = (_setting("ICON_LLM_PROVIDER", secrets, "gemini") or "gemini").strip().lower()
-    if name == "ollama":
-        return Provider("ollama", _setting("ICON_OLLAMA_MODEL", secrets, OLLAMA_MODEL),
-                        url=_setting("ICON_OLLAMA_URL", secrets, OLLAMA_URL).rstrip("/"))
-    key = _setting("GEMINI_API_KEY", secrets)
-    if name == "gemini" and key:
-        return Provider("gemini", _setting("ICON_GEMINI_MODEL", secrets, GEMINI_MODEL), key=key)
-    return Provider("template")
+        return Provider("template", reason="off")
+    key = api_key(secrets)
+    if not key:
+        return Provider("template", reason="no_key")
+    return Provider("anthropic", CLAUDE_MODEL, key=key)
 
 
 SYSTEM = """You assist with an iconological reading of an artwork after Erwin Panofsky (Studies in Iconology, 1939).
@@ -875,14 +890,15 @@ class Analysis:
     unconfirmed: bool = False
     template: bool = False   # Level 2 assembled from source facts, no model
     provider: str = "template"
-    error: str | None = None  # "refused" | "auth" | "rate" | "busy" | "connection" | "api" | "truncated" | "empty"
+    error: str | None = None  # "refused" | "auth" | "billing" | "rate" | "busy" | "connection" | "api" | "truncated"
+    #                           | "empty"
     detail: str = ""          # the error's HTTP status or exception class, never the key or the prompt
 
 
 def jpeg_bytes(img) -> bytes:
-    """The image as JPEG (max 1568 px; EXIF and file name dropped)."""
+    """The image as JPEG, at most IMAGE_MAX_PX on its longer side (EXIF and file name dropped)."""
     im = img.convert("RGB")
-    im.thumbnail((1568, 1568))
+    im.thumbnail((IMAGE_MAX_PX, IMAGE_MAX_PX))
     b = io.BytesIO()
     im.save(b, "JPEG", quality=88)
     return b.getvalue()
@@ -1110,84 +1126,77 @@ def template_level2(sources: list) -> list:
     return [Segment(value, [i], slug) for _, i, slug, value in sorted(items)]
 
 
-def http_post(url: str, payload: dict):
-    """POST JSON -> parsed JSON (Ollama). Raises on any network, HTTP or decoding error. Monkeypatched in the tests."""
-    import requests
-    r = requests.post(url, json=payload, timeout=LLM_TIMEOUT)
-    r.raise_for_status()
-    return r.json()
+def _client(key: str):
+    """The Anthropic client: the SDK's timeout and retries (with backoff) for 429, 5xx, 529 and connection errors."""
+    import anthropic
+    return anthropic.Anthropic(api_key=key, timeout=LLM_TIMEOUT, max_retries=MAX_RETRIES)
 
 
-def ask_gemini(p: Provider, image: bytes, prompt: str, client_factory=None) -> tuple[str, str | None]:
-    """-> (text, error). Never raises."""
+def _status_error(code, etype, ecode) -> str:
+    """An API error -> the app's error kind, from the status, error.type and error.details.error_code (never from the
+    message text, whose wording can change)."""
+    if code in (401, 403) or etype in ("authentication_error", "permission_error"):
+        return "auth"
+    if code == 402 or etype == "billing_error" or (ecode or "").endswith("spend_limit_reached"):
+        return "billing"  # out of credit, payment problem, or the organisation's spend limit
+    if code == 429 or etype == "rate_limit_error":
+        return "rate"
+    if code in (500, 502, 503, 504, 529) or etype in ("overloaded_error", "api_error", "timeout_error"):
+        return "busy"
+    return "api"
+
+
+def ask_claude(p: Provider, image: bytes, prompt: str, client_factory=None) -> tuple[str, str | None]:
+    """One Messages API request: SYSTEM, the JPEG (prompt-cache breakpoint) and the prompt. -> (text, error).
+    Never raises."""
     try:
-        from google import genai
-        from google.genai import errors, types
+        import anthropic
     except ImportError:
+        LOG.warning("Claude request not sent: the anthropic package is not installed")
+        _LAST_ERROR.detail = "anthropic not installed"
         return "", "api"
+    # Prompt caching: SYSTEM alone (about 450 tokens) is below the model's minimum cacheable prefix (512 tokens on
+    # Haiku 5.5), so the breakpoint goes on the image: the cached prefix is SYSTEM + the image, reused when the same
+    # image is asked again with another prompt (the other language, or changed sources). Identical requests never
+    # reach the API at all (_ANSWERS).
+    content = [{"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                            "data": base64.standard_b64encode(image).decode("ascii")},
+                "cache_control": {"type": "ephemeral"}},
+               {"type": "text", "text": prompt}]
     try:
-        client = (client_factory or genai.Client)(api_key=p.key, http_options=types.HttpOptions(timeout=LLM_TIMEOUT * 1000))
-        contents = [types.Part.from_bytes(data=image, mime_type="image/jpeg"), prompt]
-        config = dict(system_instruction=SYSTEM, max_output_tokens=MAX_OUTPUT_TOKENS)
-        thinking = {"thinking_config": types.ThinkingConfig(thinking_level=THINKING_LEVEL)} if THINKING_LEVEL else {}
-        for attempt in range(3):  # at most: the request, one retry when busy, one without the thinking setting
-            try:
-                resp = client.models.generate_content(model=p.model, contents=contents,
-                                                      config=types.GenerateContentConfig(**config, **thinking))
-                break
-            except errors.APIError as e:
-                code = getattr(e, "code", None)
-                if code == 400 and "think" in str(e).lower() and thinking:  # a model without thinking levels
-                    thinking = {}
-                    continue
-                if code in (500, 503) and attempt == 0:  # "high demand": usually gone after a few seconds
-                    LOG.warning("Gemini %s busy (HTTP %s); one retry in %.0f s", p.model, code, BUSY_RETRY_WAIT)
-                    time.sleep(BUSY_RETRY_WAIT)
-                    continue
-                raise
-    except errors.APIError as e:
-        code = getattr(e, "code", None)
-        msg = str(getattr(e, "message", "") or e)
-        LOG.warning("Gemini %s request failed: HTTP %s %s: %s", p.model, code, getattr(e, "status", ""), msg[:300])
-        _LAST_ERROR.detail = f"HTTP {code} {getattr(e, 'status', '') or ''}".strip()
-        bad_key = code == 400 and any(k in msg.upper() for k in ("API KEY", "API_KEY"))
-        return "", ("auth" if code in (401, 403) or bad_key else "rate" if code == 429 else
-                    "busy" if code in (500, 503) else
-                    "refused" if code == 400 and "safety" in str(e).lower() else "api")
-    except Exception as e:  # noqa: BLE001  (network, timeout, TLS: the request did not complete)
-        LOG.warning("Gemini %s request did not complete: %s", p.model, type(e).__name__)
+        client = (client_factory or _client)(p.key)
+        msg = client.messages.create(
+            model=p.model, max_tokens=MAX_OUTPUT_TOKENS, thinking=THINKING,
+            system=SYSTEM,
+            messages=[{"role": "user", "content": content}])
+    except anthropic.APIStatusError as e:
+        etype, ecode = getattr(e, "type", None), getattr(e, "error_code", None)
+        LOG.warning("Claude %s request failed: HTTP %s %s%s (request %s)", p.model, e.status_code, etype or "",
+                    f" {ecode}" if ecode else "", getattr(e, "request_id", None))
+        _LAST_ERROR.detail = f"HTTP {e.status_code} {etype or ''}".strip()
+        return "", _status_error(e.status_code, etype, ecode)
+    except anthropic.APIConnectionError as e:  # network, TLS, timeout (APITimeoutError is a subclass)
+        LOG.warning("Claude %s request did not complete: %s", p.model, type(e).__name__)
         _LAST_ERROR.detail = type(e).__name__
         return "", "connection"
-    fb = getattr(resp, "prompt_feedback", None)
-    if fb is not None and getattr(fb, "block_reason", None):
+    except Exception as e:  # noqa: BLE001  (anything else: never crash the page)
+        LOG.warning("Claude %s request failed: %s", p.model, type(e).__name__)
+        _LAST_ERROR.detail = type(e).__name__
+        return "", "api"
+    u = getattr(msg, "usage", None)
+    if u is not None:  # token counts only, for the cost; never the prompt or the answer
+        LOG.info("Claude %s: input %s (cache read %s, cache write %s), output %s tokens, stop %s", p.model,
+                 getattr(u, "input_tokens", None), getattr(u, "cache_read_input_tokens", None),
+                 getattr(u, "cache_creation_input_tokens", None), getattr(u, "output_tokens", None), msg.stop_reason)
+    if msg.stop_reason == "refusal":
         return "", "refused"
-    cands = getattr(resp, "candidates", None) or []
-    reason = str(getattr(getattr(cands[0], "finish_reason", None), "name", getattr(cands[0], "finish_reason", ""))
-                 if cands else "")
-    try:
-        text = resp.text or ""
-    except Exception:  # noqa: BLE001  (no text parts)
-        text = ""
-    if any(r in reason for r in ("SAFETY", "PROHIBITED", "BLOCKLIST", "SPII", "RECITATION")) and not text:
-        return "", "refused"
-    return text, ("truncated" if "MAX_TOKENS" in reason else None if text.strip() else "empty")
+    text = "".join(b.text for b in (msg.content or []) if getattr(b, "type", None) == "text")
+    if not text.strip():
+        return "", "empty"
+    return text, ("truncated" if msg.stop_reason == "max_tokens" else None)
 
 
-def ask_ollama(p: Provider, image: bytes, prompt: str, post=None) -> tuple[str, str | None]:
-    """-> (text, error) from Ollama's /api/chat (non-streaming). Never raises."""
-    payload = {"model": p.model, "stream": False, "options": {"num_predict": 2048},
-               "messages": [{"role": "system", "content": SYSTEM},
-                            {"role": "user", "content": prompt,
-                             "images": [base64.standard_b64encode(image).decode("ascii")]}]}
-    try:
-        d = (post or http_post)(f"{p.url}/api/chat", payload)
-        text = (d.get("message") or {}).get("content", "") or ""
-    except Exception:  # noqa: BLE001  (server not running, model not pulled, timeout)
-        return "", "connection"
-    return text, ("truncated" if d.get("done_reason") == "length" else None if text.strip() else "empty")
-
-
-_ANSWERS: OrderedDict = OrderedDict()  # answer_key -> (model text, error): complete answers only
+_ANSWERS: OrderedDict = OrderedDict()  # answer_key -> (model text, error): complete or cut-off answers, no failures
 _ANSWERS_LOCK = threading.Lock()
 
 
@@ -1203,15 +1212,16 @@ def clear_answer_cache() -> None:
         _ANSWERS.clear()
 
 
-def _ask_cached(prov: Provider, image: bytes, image_sha256: str, prompt: str, gemini_factory, post, store=True):
+def _ask_cached(prov: Provider, image: bytes, image_sha256: str, prompt: str, client_factory, store=True):
     key = answer_key(image_sha256, prov, prompt)
     with _ANSWERS_LOCK:
         if key in _ANSWERS:
             _ANSWERS.move_to_end(key)
             return _ANSWERS[key]
-    text, err = (ask_gemini(prov, image, prompt, gemini_factory) if prov.name == "gemini" else
-                 ask_ollama(prov, image, prompt, post))
-    if store and text.strip() and err is None:  # errors, cut-off and empty answers are asked again next time
+    text, err = ask_claude(prov, image, prompt, client_factory)
+    # a cut-off answer is kept too: asking again would bill the same request and most likely be cut off again;
+    # failures and empty answers are asked again next time
+    if store and text.strip() and err in (None, "truncated"):
         with _ANSWERS_LOCK:
             _ANSWERS[key] = (text, err)
             while len(_ANSWERS) > ANSWER_CACHE_MAX:
@@ -1220,7 +1230,7 @@ def _ask_cached(prov: Provider, image: bytes, image_sha256: str, prompt: str, ge
 
 
 def analyse(img, level1: str, sources: list, art: dict | None, lang: str, prov: Provider,
-            gemini_factory=None, post=None, image_sha256: str | None = None,
+            client_factory=None, image_sha256: str | None = None,
             sources_complete: bool = True) -> tuple[Analysis, list]:
     """One request to the provider, or its cached answer. -> (Analysis, the documents in citation order). Never raises.
     With the template provider, or when the model fails, Level 2 is the sources' facts and there is no Level 3.
@@ -1232,7 +1242,7 @@ def analyse(img, level1: str, sources: list, art: dict | None, lang: str, prov: 
         return fallback, docs
     image = jpeg_bytes(img)
     _LAST_ERROR.detail = ""
-    text, err = _ask_cached(prov, image, image_sha256 or hashlib.sha256(image).hexdigest(), prompt, gemini_factory, post,
+    text, err = _ask_cached(prov, image, image_sha256 or hashlib.sha256(image).hexdigest(), prompt, client_factory,
                             store=sources_complete)
     if not text.strip():
         fallback.error = err or "empty"

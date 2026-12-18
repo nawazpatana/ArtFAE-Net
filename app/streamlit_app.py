@@ -143,8 +143,8 @@ def visuals(data: bytes, r: dict) -> dict:
 # ---------------------------------------------------------------- iconography (Panofsky levels 2 and 3)
 ICON_THRESHOLD = icon.threshold(st.secrets)
 ICON_MARGIN = icon.margin(st.secrets)  # top-1 must beat the nearest different artwork by this much
-ICON_LLM = icon.llm_enabled(st.secrets)  # ICON_LLM_ENABLED: off by default (Level 2 from templates, no model)
-ICON_PROVIDER = icon.provider(st.secrets)  # template unless ICON_LLM; then gemini (GEMINI_API_KEY) | ollama
+ICON_PROVIDER = icon.provider(st.secrets)  # Claude with ANTHROPIC_API_KEY (unless ICON_LLM_ENABLED is off); else template
+ICON_LLM = ICON_PROVIDER.name != "template"
 ICON_SOURCES = icon.sources_enabled(st.secrets)  # ICON_SOURCES: Level 2 source lookup, on by default (no tickbox)
 
 
@@ -459,15 +459,13 @@ def download_interpretation(rec: interp.Record, group: str, example, data, key):
 def provider_label() -> str:
     """The model named in the opt-in label and the Level 2 heading."""
     p = ICON_PROVIDER
-    return f"Google Gemini, {p.model}" if p.name == "gemini" else f"Ollama, {p.model}" if p.name == "ollama" else ""
+    return f"Anthropic Claude, {p.model}" if p.name == "anthropic" else ""
 
 
 def ai_privacy() -> str:
     """The privacy sentence for the provider actually configured (upload notice and About page)."""
-    if ICON_PROVIDER.name == "gemini":
-        return tr("privacy_ai_gemini")
-    if ICON_PROVIDER.name == "ollama":
-        return tr("privacy_ai_ollama", url=ICON_PROVIDER.url)
+    if ICON_PROVIDER.name == "anthropic":
+        return tr("privacy_ai_anthropic")
     return tr("privacy_ai_template")
 
 
@@ -1113,6 +1111,8 @@ def icon_ai(img, r, V, ident, key, data=None):
 def icon_ai_status(a) -> str:
     if a.error == "auth":
         msg = tr("icon_ai_auth")
+    elif a.error == "billing":
+        msg = tr("icon_ai_billing")
     elif a.error == "rate":
         msg = tr("icon_ai_rate")
     elif a.error == "busy":
@@ -1188,22 +1188,20 @@ def iconology(r, V, example, key, data=None, img=None):
         if not ident["recognised"]:  # an identified work: in an expander under its sources (below)
             l2 += subjects_html(subs)
         notations: list = []
-        llm = ICON_LLM and ICON_PROVIDER.name != "template"
+        llm = ICON_LLM
         consent = False
-        if llm:  # opt-in, off by default: with a model enabled, nothing is sent to it unless the box is ticked
-            p = ICON_PROVIDER
-            if p.name == "gemini":
-                note, label = tr("icon_ai_x_gemini", model=p.model), tr("icon_ai_opt_in", provider=provider_label())
-            else:
-                note, label = tr("icon_ai_x_ollama", url=p.url, model=p.model), tr("icon_ai_opt_in", provider=provider_label())
+        if llm:  # opt-in, off by default: nothing is sent to Anthropic unless the box is ticked
+            note, label = tr("icon_ai_x_anthropic", model=ICON_PROVIDER.model), tr("icon_ai_opt_in", provider=provider_label())
             with st.container(key="icon_ai_box"):
                 st.markdown(f'<div class="af-note">{ui.esc(note)}</div>', unsafe_allow_html=True)
                 consent = st.checkbox(label, value=False, key=f"icon_ai_{key}", disabled=img is None)
+        elif ICON_PROVIDER.reason == "no_key":  # configured for Claude but no key: say so, then the sources' Level 2
+            st.markdown(f'<div class="af-note">{ui.esc(tr("icon_ai_no_key"))}</div>', unsafe_allow_html=True)
         # the default (no model): the sources are looked up straight away, titles and artists only, never the image
         lookup = ICON_SOURCES and (not llm or consent)
         ai = icon_ai(img, r, V, ident, key, data) if llm and consent and img is not None else None
         facts, docs = [], []  # for the download: [(heading, [sentences])], the documents they cite
-        if ai:  # ICON_LLM only: the model's draft (kept code path, off by default)
+        if ai:  # the viewer opted in: Claude's draft, or the sources' facts if the request failed
             analysis, docs, failed = ai
             if analysis.template:
                 head = tr("icon_tpl_h")
@@ -1376,7 +1374,7 @@ def page_about():
     R = {r["key"]: r for r in RESULTS["rows"]}
     st.markdown(ui.card(ui.esc(tr("about_method")).replace("\n\n", "<br><br>"), tr("about_method_h")), unsafe_allow_html=True)
     emotion_categories()
-    llm = (" " + tr("about_panofsky_llm", provider=provider_label())) if ICON_LLM and ICON_PROVIDER.name != "template" else ""
+    llm = (" " + tr("about_panofsky_llm", provider=provider_label())) if ICON_LLM else ""
     st.markdown(ui.card(ui.esc(tr("about_panofsky") + llm), tr("about_panofsky_h")), unsafe_allow_html=True)
     st.markdown(tr("about_models"))
     H = RESULTS["holdout"]

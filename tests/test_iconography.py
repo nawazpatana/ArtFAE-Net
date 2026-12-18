@@ -1,7 +1,7 @@
 """Panofsky levels 2 and 3 (app/iconography.py and the iconology section of the app): artwork identification and its
-threshold, source gathering and its failures, the opt-in AI analysis with citations. Every network call is mocked:
-icon.http_get, icon.http_post (Ollama) and the google.genai SDK (a fake module) are replaced, and a stray real
-request fails the test.
+threshold, source gathering and its failures, the opt-in AI analysis (Claude) with citations. Every network call is
+mocked: icon.http_get is replaced, the Anthropic client is a fake (or the real SDK over a mocked HTTP transport), a
+stray real request fails the test, and tests/conftest.py refuses to build a real Anthropic client.
 
   artfae_demo/.venv/bin/python -m pytest tests/test_iconography.py -v
 """
@@ -101,52 +101,54 @@ GOOD = (icon.L2 + "\nThe sitter is Paul Alexandre [1], shown seated. He wears a 
         + icon.L3 + "\nPainted in 1909 [2].")
 
 
-class FakeGenai:
-    """Stand-in for the google.genai SDK (installed into sys.modules by the gemini fixture): records each request
-    and answers with FakeGenai.text / finish_reason, or raises FakeGenai.raises."""
-    requests, clients = [], []
-    text, finish, block_reason, raises = GOOD, "STOP", None, None
+REAL_CLIENT = icon._client  # the real factory, before tests/conftest.py replaces it with a guard
 
-    class APIError(Exception):
-        def __init__(self, code, message=""):
-            super().__init__(f"{code} {message}")
-            self.code = code
 
-    def __init__(self, api_key=None, http_options=None):
-        FakeGenai.clients.append({"api_key": api_key, "http_options": http_options})
-        self.models = SimpleNamespace(generate_content=self.generate_content)
+class FakeAnthropic:
+    """Stand-in for anthropic.Anthropic (the claude fixture puts it in place of icon._client): records the key and
+    each messages.create request, and answers with FakeAnthropic.text / stop_reason, or raises FakeAnthropic.raises."""
+    requests, keys = [], []
+    text, stop_reason, raises = GOOD, "end_turn", None
 
-    def generate_content(self, model, contents, config):
-        FakeGenai.requests.append({"model": model, "contents": contents, "config": config})
-        if FakeGenai.raises is not None:
-            raise FakeGenai.raises
-        return SimpleNamespace(text=FakeGenai.text,
-                               candidates=[SimpleNamespace(finish_reason=SimpleNamespace(name=FakeGenai.finish))],
-                               prompt_feedback=SimpleNamespace(block_reason=FakeGenai.block_reason))
+    def __init__(self, key):
+        FakeAnthropic.keys.append(key)
+        self.messages = SimpleNamespace(create=self.create)
+
+    def create(self, **kw):
+        FakeAnthropic.requests.append(kw)
+        if FakeAnthropic.raises is not None:
+            raise FakeAnthropic.raises
+        content = [SimpleNamespace(type="text", text=FakeAnthropic.text)] if FakeAnthropic.text else []
+        return SimpleNamespace(content=content, stop_reason=FakeAnthropic.stop_reason,
+                               usage=SimpleNamespace(input_tokens=1500, output_tokens=300, cache_read_input_tokens=0,
+                                                     cache_creation_input_tokens=1400))
 
 
 @pytest.fixture
-def gemini(monkeypatch):
-    """A fake google.genai package: genai.Client, types.Part/GenerateContentConfig/HttpOptions, errors.APIError."""
-    import types as pytypes
-    FakeGenai.requests, FakeGenai.clients = [], []
-    FakeGenai.text, FakeGenai.finish, FakeGenai.block_reason, FakeGenai.raises = GOOD, "STOP", None, None
-    google = pytypes.ModuleType("google"); genai = pytypes.ModuleType("google.genai")
-    gtypes = pytypes.ModuleType("google.genai.types"); errors = pytypes.ModuleType("google.genai.errors")
-    gtypes.Part = SimpleNamespace(from_bytes=lambda data, mime_type: {"inline": len(data), "mime_type": mime_type})
-    gtypes.GenerateContentConfig = lambda **kw: kw
-    gtypes.HttpOptions = lambda **kw: kw
-    gtypes.ThinkingConfig = lambda **kw: {"thinking": kw}
-    errors.APIError = FakeGenai.APIError
-    genai.Client, genai.types, genai.errors, google.genai = FakeGenai, gtypes, errors, genai
-    for name, mod in (("google", google), ("google.genai", genai), ("google.genai.types", gtypes),
-                      ("google.genai.errors", errors)):
-        monkeypatch.setitem(sys.modules, name, mod)
-    return FakeGenai
+def claude(monkeypatch):
+    FakeAnthropic.requests, FakeAnthropic.keys = [], []
+    FakeAnthropic.text, FakeAnthropic.stop_reason, FakeAnthropic.raises = GOOD, "end_turn", None
+    monkeypatch.setattr(icon, "_client", FakeAnthropic)
+    return FakeAnthropic
 
 
-GEMINI = icon.Provider("gemini", "gemini-3.6-flash", key="test-key")
-OLLAMA = icon.Provider("ollama", "qwen2.5vl", url="http://localhost:11434")
+def api_error(status, etype, code=None):
+    """A real anthropic.APIStatusError subclass for this status, with the API's error body (type, details.error_code)."""
+    import anthropic
+    import httpx2
+    body = {"type": "error", "error": {"type": etype, "message": "x", **({"details": {"error_code": code}} if code else {})}}
+    resp = httpx2.Response(status, request=httpx2.Request("POST", "https://api.anthropic.com/v1/messages"), json=body)
+    cls = {400: anthropic.BadRequestError, 401: anthropic.AuthenticationError, 402: anthropic.PaymentRequiredError,
+           403: anthropic.PermissionDeniedError, 404: anthropic.NotFoundError, 429: anthropic.RateLimitError,
+           500: anthropic.InternalServerError, 529: anthropic.OverloadedError}.get(status, anthropic.APIStatusError)
+    return cls("x", response=resp, body=body)
+
+
+def prompt_of(req) -> str:
+    return req["messages"][0]["content"][1]["text"]
+
+
+CLAUDE = icon.Provider("anthropic", icon.CLAUDE_MODEL, key="test-key")
 TEMPLATE = icon.Provider("template")
 
 
@@ -165,13 +167,12 @@ def no_real_network(monkeypatch):
     monkeypatch.setattr(requests, "post", lambda url, *a, **k: guard(None, "POST", url))
     # hermetic: an empty environment value wins over .streamlit/secrets.toml (iconography._setting), so a real key
     # in the developer's secrets file is never used by a test
-    for k in ("ICON_LLM_ENABLED", "GEMINI_API_KEY", "ICON_LLM_PROVIDER", "ICON_GEMINI_MODEL", "ICON_OLLAMA_URL",
-              "ICON_OLLAMA_MODEL"):
-        monkeypatch.setenv(k, "")  # ICON_LLM_ENABLED "": the LLM draft is off unless a test turns it on
+    monkeypatch.setenv("ICON_LLM_ENABLED", "off")  # the AI analysis is off unless a test turns it on
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "")   # and no key from the environment
     icon.clear_answer_cache()
     icon.clear_source_cache()
     monkeypatch.setattr(icon, "WIKIDATA_RETRY_WAIT", 0)
-    monkeypatch.setattr(icon, "BUSY_RETRY_WAIT", 0)
+    monkeypatch.setattr(icon, "MAX_RETRIES", 0)  # the real-SDK tests: no retries, no backoff sleeps
 
 
 # ================================================================ 1. identify: matching and the threshold
@@ -374,26 +375,28 @@ IMG = Image.new("RGB", (64, 48), (120, 80, 40))
 
 # ---- provider choice
 def test_provider_choice(monkeypatch):
-    for k in ("ICON_LLM_ENABLED", "GEMINI_API_KEY", "ICON_LLM_PROVIDER", "ICON_GEMINI_MODEL", "ICON_OLLAMA_URL",
-              "ICON_OLLAMA_MODEL"):
-        monkeypatch.delenv(k, raising=False)  # this test checks the secrets fallback itself
-    assert icon.provider({"GEMINI_API_KEY": "k"}).name == "template"  # the LLM flag is off by default
-    assert icon.provider({"GEMINI_API_KEY": "k", "ICON_LLM_ENABLED": "true"}).name == "gemini"  # or in secrets
-    monkeypatch.setenv("ICON_LLM_ENABLED", "1")
-    assert icon.provider().name == "template"                                   # no key: template
-    assert icon.provider({"GEMINI_API_KEY": "k"}) == icon.Provider("gemini", icon.GEMINI_MODEL, key="k")
-    monkeypatch.setenv("ICON_GEMINI_MODEL", "gemini-3.8-flash")
-    assert icon.provider({"GEMINI_API_KEY": "k"}).model == "gemini-3.8-flash"
-    monkeypatch.setenv("ICON_LLM_PROVIDER", "Ollama")
-    o = icon.provider({"ICON_OLLAMA_URL": "http://gpu-box:11434/"})
-    assert (o.name, o.model, o.url, o.key) == ("ollama", "qwen2.5vl", "http://gpu-box:11434", None)
-    for v in ("none", "template", "openai"):
-        monkeypatch.setenv("ICON_LLM_PROVIDER", v)
-        assert icon.provider({"GEMINI_API_KEY": "k"}).name == "template"
-    assert icon.provider(SimpleNamespace(get=lambda k: (_ for _ in ()).throw(FileNotFoundError()))).name == "template"
-    monkeypatch.delenv("ICON_LLM_PROVIDER")
-    monkeypatch.setenv("GEMINI_API_KEY", "")  # an empty environment value overrides the secrets file
-    assert icon.provider({"GEMINI_API_KEY": "k"}).name == "template"
+    for k in ("ICON_LLM_ENABLED", "ANTHROPIC_API_KEY"):
+        monkeypatch.delenv(k, raising=False)  # this test checks the secrets and environment lookup itself
+    assert icon.CLAUDE_MODEL == "claude-haiku-5-5"
+    assert icon.provider() == icon.Provider("template", reason="no_key")
+    p = icon.provider({"ANTHROPIC_API_KEY": "sk-ant-test-1"})
+    assert (p.name, p.model, p.key, p.reason) == ("anthropic", "claude-haiku-5-5", "sk-ant-test-1", "")
+    assert "sk-ant-test-1" not in repr(p)  # the key never appears in a repr (logs, error pages)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-env")
+    assert icon.provider({"ANTHROPIC_API_KEY": "sk-ant-secrets"}).key == "sk-ant-secrets"  # st.secrets first
+    assert icon.provider({}).key == "sk-ant-env"                                          # then the environment
+    assert icon.provider({"ANTHROPIC_API_KEY": ""}).key == "sk-ant-env"                   # an empty secret is missing
+    assert icon.provider(SimpleNamespace(get=lambda k: (_ for _ in ()).throw(FileNotFoundError()))).key == "sk-ant-env"
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "  ")
+    assert icon.provider({}).reason == "no_key"
+    for v in ("off", "OFF", "0", "false", "no"):
+        monkeypatch.setenv("ICON_LLM_ENABLED", v)
+        assert icon.provider({"ANTHROPIC_API_KEY": "k"}) == icon.Provider("template", reason="off"), v
+    for v in ("", "on", "1", "true", "yes"):
+        monkeypatch.setenv("ICON_LLM_ENABLED", v)
+        assert icon.provider({"ANTHROPIC_API_KEY": "k"}).name == "anthropic", v
+    monkeypatch.delenv("ICON_LLM_ENABLED")
+    assert icon.provider({"ANTHROPIC_API_KEY": "k", "ICON_LLM_ENABLED": "off"}).reason == "off"  # or in secrets
 
 
 # ---- prompt and [n] citations
@@ -428,26 +431,40 @@ def test_split_levels_strips_markdown_and_markers():
     assert l2[0].cites == [0] and l3 == []
 
 
-# ---- Gemini
-def test_gemini_matched_returns_cited_levels_2_and_3(gemini):
+# ---- Claude (Anthropic API)
+def test_claude_matched_returns_cited_levels_2_and_3(claude):
     src = icon.gather_sources(ART, get=fake_web([])).items
-    a, docs = icon.analyse(IMG, "L1", src, ART, "en", GEMINI)
-    assert a.error is None and not a.unconfirmed and not a.template and a.provider == "gemini"
+    a, docs = icon.analyse(IMG, "L1", src, ART, "en", CLAUDE)
+    assert a.error is None and not a.unconfirmed and not a.template and a.provider == "anthropic"
     # a citation covers the text before it: ", shown seated." (from the image) and "[9]" (no such document) are uncited
     assert [(s.text.strip(), s.cites) for s in a.level2] == [("The sitter is Paul Alexandre,", [0]),
                                                              ("shown seated.", []), ("He wears a dark suit.", [])]
     assert a.level3[0].cites == [1] and docs[1].kind == "wikidata"
-    (req,) = gemini.requests
-    assert req["model"] == "gemini-3.6-flash" and req["config"]["system_instruction"] == icon.SYSTEM
-    assert req["contents"][0] == {"inline": req["contents"][0]["inline"], "mime_type": "image/jpeg"}
-    assert "[2] Wikidata Q139401816" in req["contents"][1]
-    assert gemini.clients == [{"api_key": "test-key", "http_options": {"timeout": icon.LLM_TIMEOUT * 1000}}]
+    (req,) = claude.requests
+    assert claude.keys == ["test-key"]
+    assert req["model"] == "claude-haiku-5-5" and req["max_tokens"] == icon.MAX_OUTPUT_TOKENS == 800
+    assert req["thinking"] == {"type": "disabled"} and req["system"] == icon.SYSTEM
+    image, text = req["messages"][0]["content"]
+    assert image["type"] == "image" and image["source"]["media_type"] == "image/jpeg"
+    assert image["cache_control"] == {"type": "ephemeral"}  # the prompt-cache breakpoint: SYSTEM + the image
+    assert text["type"] == "text" and "[2] Wikidata Q139401816" in text["text"]
 
 
-def test_gemini_unmatched_gets_only_unconfirmed_hypotheses(gemini):
-    gemini.text = icon.L2 + "\nThe figure could be a saint [1].\n" + icon.L3 + "\nShould be dropped [1]."
-    a, docs = icon.analyse(IMG, "L1 text", [], None, "en", GEMINI)
-    prompt = gemini.requests[0]["contents"][1]
+def test_image_sent_is_at_most_1024_px_and_without_exif(claude):
+    import base64
+    import io
+    big = Image.new("RGB", (3000, 2000), (120, 80, 40))
+    icon.analyse(big, "L1", [], ART, "en", CLAUDE)
+    sent = Image.open(io.BytesIO(base64.b64decode(claude.requests[0]["messages"][0]["content"][0]["source"]["data"])))
+    assert icon.IMAGE_MAX_PX == 1024 and sent.size == (1024, 683) and sent.format == "JPEG" and not sent.getexif()
+    for lang in LANGS:  # the opt-in note states the same limit
+        assert "1024" in i18n.t(lang, "icon_ai_x_anthropic", model=icon.CLAUDE_MODEL)
+
+
+def test_claude_unmatched_gets_only_unconfirmed_hypotheses(claude):
+    claude.text = icon.L2 + "\nThe figure could be a saint [1].\n" + icon.L3 + "\nShould be dropped [1]."
+    a, docs = icon.analyse(IMG, "L1 text", [], None, "en", CLAUDE)
+    prompt = prompt_of(claude.requests[0])
     assert "not identified" in prompt and icon.L3 not in prompt and "[1] Level 1" in prompt
     assert a.unconfirmed and a.level3 == [] and [d.kind for d in docs] == ["level1"]
     # "a saint" is not something Level 1 contains (so not [1]), and naming a saint needs a source (so not [image]):
@@ -456,140 +473,147 @@ def test_gemini_unmatched_gets_only_unconfirmed_hypotheses(gemini):
     assert s0.cites == [] and not s0.image and s0.flags == ["level1", "named"]
 
 
-@pytest.mark.parametrize("raises, code", [(429, "rate"), (401, "auth"), (403, "auth"), (500, "busy"), (503, "busy"),
-                                          (404, "api"), ("net", "connection"), ("badkey", "auth")])
-def test_gemini_errors_fall_back_to_the_template(gemini, raises, code):
-    gemini.raises = (ConnectionError("down") if raises == "net" else
-                     gemini.APIError(400, "API key not valid. Please pass a valid API key.") if raises == "badkey" else
-                     gemini.APIError(raises, "x"))
+@pytest.mark.parametrize("status, etype, code, kind", [
+    (401, "authentication_error", None, "auth"), (403, "permission_error", None, "auth"),
+    (402, "billing_error", None, "billing"), (429, "rate_limit_error", "enforced_spend_limit_reached", "billing"),
+    (429, "rate_limit_error", None, "rate"), (500, "api_error", None, "busy"), (529, "overloaded_error", None, "busy"),
+    (404, "not_found_error", None, "api"), (400, "invalid_request_error", None, "api")])
+def test_claude_api_errors_fall_back_to_the_template(claude, status, etype, code, kind):
+    claude.raises = api_error(status, etype, code)
     src = icon.gather_sources(ART, get=fake_web([])).items
-    a, _ = icon.analyse(IMG, "L1", src, ART, "en", GEMINI)
-    assert a.error == code and a.template and a.level3 == []
-    assert a.detail == ("ConnectionError" if raises == "net" else f"HTTP {400 if raises == 'badkey' else raises}")
+    a, _ = icon.analyse(IMG, "L1", src, ART, "en", CLAUDE)
+    assert a.error == kind and a.template and a.level3 == []
+    assert a.detail == f"HTTP {status} {etype}"  # status and error type only: never the key or the prompt
     assert [s.label for s in a.level2] == ["depicts", "inception", "collection", "summary", "museum_subjects"]
 
 
-def test_gemini_busy_is_retried_once(gemini, monkeypatch):
-    real = FakeGenai.generate_content
-    state = {"n": 0}
-
-    def busy_once(self, model, contents, config):
-        state["n"] += 1
-        if state["n"] == 1:
-            FakeGenai.requests.append({"model": model, "contents": contents, "config": config})
-            raise gemini.APIError(503, "This model is currently experiencing high demand.")
-        return real(self, model, contents, config)
-    monkeypatch.setattr(FakeGenai, "generate_content", busy_once)
-    a, _ = icon.analyse(IMG, "L1", [], ART, "en", GEMINI)
-    assert a.error is None and not a.template and len(gemini.requests) == 2  # one retry, then the answer
-    icon.clear_answer_cache(); gemini.requests.clear()
-    monkeypatch.setattr(FakeGenai, "generate_content", real)
-    gemini.raises = gemini.APIError(503, "high demand")
-    a, _ = icon.analyse(IMG, "L1", [], ART, "en", GEMINI)
-    assert a.error == "busy" and a.template and len(gemini.requests) == 2  # still busy after the retry: no third call
+@pytest.mark.parametrize("which", ["connection", "timeout", "other"])
+def test_claude_connection_and_unexpected_errors_never_raise(claude, which):
+    import anthropic
+    import httpx2
+    req = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
+    claude.raises = {"connection": anthropic.APIConnectionError(request=req), "timeout": anthropic.APITimeoutError(req),
+                     "other": ValueError("unexpected")}[which]
+    a, _ = icon.analyse(IMG, "L1", [], ART, "en", CLAUDE)
+    assert a.template and a.error == ("api" if which == "other" else "connection")
+    assert a.detail == {"connection": "APIConnectionError", "timeout": "APITimeoutError", "other": "ValueError"}[which]
 
 
-def test_gemini_block_truncation_and_empty(gemini):
-    gemini.text, gemini.block_reason = "", "SAFETY"
-    assert icon.analyse(IMG, "L1", [], ART, "en", GEMINI)[0].error == "refused"
-    gemini.text, gemini.block_reason, gemini.finish = "", None, "SAFETY"
-    assert icon.analyse(IMG, "L1", [], ART, "en", GEMINI)[0].error == "refused"
-    gemini.text, gemini.finish = icon.L2 + "\nA [1]", "MAX_TOKENS"
-    a, _ = icon.analyse(IMG, "L1", [], ART, "en", GEMINI)
+def test_claude_refusal_truncation_and_empty(claude):
+    claude.text, claude.stop_reason = "", "refusal"
+    assert icon.analyse(IMG, "L1", [], ART, "en", CLAUDE)[0].error == "refused"
+    icon.clear_answer_cache()
+    claude.text, claude.stop_reason = icon.L2 + "\nA [1]", "max_tokens"
+    a, _ = icon.analyse(IMG, "L1", [], ART, "en", CLAUDE)
     assert a.error == "truncated" and not a.template and a.level2[0].text == "A"
-    gemini.text, gemini.finish = "   ", "STOP"
-    a, _ = icon.analyse(IMG, "L1", [], ART, "en", GEMINI)
+    icon.clear_answer_cache()
+    claude.text, claude.stop_reason = "   ", "end_turn"
+    a, _ = icon.analyse(IMG, "L1", [], ART, "en", CLAUDE)
     assert a.error == "empty" and a.template
 
 
-def test_answer_cache_reuses_only_identical_requests(gemini, monkeypatch):
-    """Keyed by the image's SHA-256 + provider + model + PROMPT_VERSION (+ a prompt hash: language, sources, Level 1)."""
+def test_answer_cache_reuses_only_identical_requests(claude, monkeypatch):
+    """Keyed by the image's SHA-256 + provider + model + PROMPT_VERSION (+ a prompt hash: language, sources, Level 1),
+    so a rerun, or another session asking the same thing, is not billed again."""
     src = icon.gather_sources(ART, get=fake_web([])).items
-    ask = lambda img=IMG, lang="en", prov=GEMINI, sha=None: icon.analyse(img, "L1", src, ART, lang, prov,  # noqa: E731
+    ask = lambda img=IMG, lang="en", prov=CLAUDE, sha=None: icon.analyse(img, "L1", src, ART, lang, prov,  # noqa: E731
                                                                          image_sha256=sha)[0]
     first = ask()
-    assert len(gemini.requests) == 1 and first.level2
+    assert len(claude.requests) == 1 and first.level2
     again = ask()
-    assert len(gemini.requests) == 1 and [s.text for s in again.level2] == [s.text for s in first.level2]  # cached
-    ask(img=Image.new("RGB", (64, 48), (10, 80, 40)))                       # another image
-    ask(lang="zh")                                                         # another language (prompt)
-    ask(prov=icon.Provider("gemini", "gemini-3.8-flash", key="test-key"))  # another model
-    ask(sha="a" * 64)                                                      # the app's upload hash
-    assert len(gemini.requests) == 5
+    assert len(claude.requests) == 1 and [s.text for s in again.level2] == [s.text for s in first.level2]  # cached
+    ask(img=Image.new("RGB", (64, 48), (10, 80, 40)))                            # another image
+    ask(lang="zh")                                                              # another language (prompt)
+    ask(prov=icon.Provider("anthropic", "claude-sonnet-5-5", key="test-key"))   # another model
+    ask(sha="a" * 64)                                                           # the app's upload hash
+    assert len(claude.requests) == 5
     ask(sha="a" * 64)
-    assert len(gemini.requests) == 5
-    monkeypatch.setattr(icon, "PROMPT_VERSION", "next")                    # a new prompt version
+    assert len(claude.requests) == 5
+    monkeypatch.setattr(icon, "PROMPT_VERSION", "next")                         # a new prompt version
     ask()
-    assert len(gemini.requests) == 6
-    key = icon.answer_key("a" * 64, GEMINI, "p")
-    assert key[:4] == ("a" * 64, "gemini", "gemini-3.6-flash", "next") and len(key[4]) == 64
+    assert len(claude.requests) == 6
+    key = icon.answer_key("a" * 64, CLAUDE, "p")
+    assert key[:4] == ("a" * 64, "anthropic", "claude-haiku-5-5", "next") and len(key[4]) == 64
+    assert "test-key" not in repr(key)
 
 
-def test_answer_cache_skips_errors_and_is_bounded(gemini, monkeypatch):
-    gemini.raises = gemini.APIError(429, "x")
-    icon.analyse(IMG, "L1", [], ART, "en", GEMINI); icon.analyse(IMG, "L1", [], ART, "en", GEMINI)
-    assert len(gemini.requests) == 2  # a failure is asked again
-    gemini.raises, gemini.text, gemini.finish = None, icon.L2 + "\nA [1]", "MAX_TOKENS"
-    icon.analyse(IMG, "L1", [], ART, "en", GEMINI); icon.analyse(IMG, "L1", [], ART, "en", GEMINI)
-    assert len(gemini.requests) == 4  # so is a cut-off answer
-    gemini.finish = "STOP"
+def test_answer_cache_skips_errors_keeps_cut_off_answers_and_is_bounded(claude, monkeypatch):
+    claude.raises = api_error(429, "rate_limit_error")
+    icon.analyse(IMG, "L1", [], ART, "en", CLAUDE); icon.analyse(IMG, "L1", [], ART, "en", CLAUDE)
+    assert len(claude.requests) == 2  # a failure is asked again
+    claude.raises, claude.text, claude.stop_reason = None, icon.L2 + "\nA [1]", "max_tokens"
+    icon.analyse(IMG, "L1", [], ART, "en", CLAUDE); a, _ = icon.analyse(IMG, "L1", [], ART, "en", CLAUDE)
+    assert len(claude.requests) == 3 and a.error == "truncated"  # a cut-off answer is kept: not billed twice
+    claude.stop_reason = "end_turn"
     monkeypatch.setattr(icon, "ANSWER_CACHE_MAX", 2)
     for i in range(3):
-        icon.analyse(IMG, "L1", [], ART, "en", GEMINI, image_sha256=str(i))
-    assert len(icon._ANSWERS) == 2 and ("0", "gemini") not in {k[:2] for k in icon._ANSWERS}  # oldest dropped
+        icon.analyse(IMG, "L1", [], ART, "en", CLAUDE, image_sha256=str(i))
+    assert len(icon._ANSWERS) == 2 and ("0", "anthropic") not in {k[:2] for k in icon._ANSWERS}  # oldest dropped
     src = (APP / "iconography.py").read_text(encoding="utf-8")
     assert "open(" not in src.split("_ANSWERS: OrderedDict")[1].split("def analyse")[0]  # memory only
 
 
-def _real_genai():
-    try:
-        import google.genai  # noqa: F401
-        return True
-    except Exception:  # noqa: BLE001
-        return False
+def _http(monkeypatch, seen, status, body):
+    """The real anthropic SDK with only its HTTP layer mocked: every request gets this response."""
+    import httpx2
+
+    def handle(self, request):
+        import json
+        assert str(request.url) == "https://api.anthropic.com/v1/messages"
+        seen.append((request.headers.get("authorization"), json.loads(request.content)))  # SDK 2.x: a bearer key
+        return httpx2.Response(status, request=request, json=body)
+    monkeypatch.setattr(httpx2.HTTPTransport, "handle_request", handle)
+    monkeypatch.setattr(icon, "_client", REAL_CLIENT)
 
 
-def _http_429(monkeypatch, seen):
-    """Mock only the HTTP layer under the real google-genai client: every request gets Gemini's 429 response."""
-    for name in ("httpx", "httpx2"):
-        try:
-            mod = __import__(name)
-        except ImportError:
-            continue
-
-        def handle(self, request, mod=mod):
-            seen.append(str(request.url).split("?")[0])
-            assert "generativelanguage.googleapis.com" in str(request.url)
-            return mod.Response(429, request=request, json={"error": {
-                "code": 429, "status": "RESOURCE_EXHAUSTED", "message": "Resource has been exhausted (e.g. check quota)."}})
-        monkeypatch.setattr(mod.HTTPTransport, "handle_request", handle)
+OK_BODY = {"id": "msg_test", "type": "message", "role": "assistant", "model": "claude-haiku-5-5",
+           "content": [{"type": "text", "text": GOOD}], "stop_reason": "end_turn", "stop_sequence": None,
+           "usage": {"input_tokens": 1500, "output_tokens": 120, "cache_creation_input_tokens": 1400,
+                     "cache_read_input_tokens": 0}}
 
 
-@pytest.mark.skipif(not _real_genai(), reason="google-genai is not installed")
-def test_real_client_429_is_rate_and_falls_back(monkeypatch):
+def test_real_sdk_request_body_and_answer(monkeypatch):
     seen = []
-    _http_429(monkeypatch, seen)
+    _http(monkeypatch, seen, 200, OK_BODY)
     src = icon.gather_sources(ART, get=fake_web([])).items
-    a, _ = icon.analyse(IMG, "L1", src, ART, "en", icon.Provider("gemini", icon.GEMINI_MODEL, key="dummy"))
-    assert seen == [f"https://generativelanguage.googleapis.com/v1/models/{icon.GEMINI_MODEL}:generateContent"]
-    assert a.error == "rate" and a.template and a.level2[0].label == "depicts" and a.level3 == []
+    a, _ = icon.analyse(IMG, "L1", src, ART, "zh", icon.Provider("anthropic", icon.CLAUDE_MODEL, key="dummy"))
+    (key, body), = seen
+    assert key == "Bearer dummy" and body["model"] == "claude-haiku-5-5" and body["max_tokens"] == 800
+    assert body["thinking"] == {"type": "disabled"} and body["system"] == icon.SYSTEM
+    assert body["messages"][0]["content"][0]["cache_control"] == {"type": "ephemeral"}
+    assert "繁體中文" in body["messages"][0]["content"][1]["text"]
+    assert a.error is None and a.level2[0].cites == [0] and a.level3[0].cites == [1]
 
 
-@pytest.mark.skipif(not _real_genai(), reason="google-genai is not installed")
-@pytest.mark.parametrize("lang", LANGS)
-def test_real_client_429_page_shows_reason_and_template(gallery_app, monkeypatch, lang):
+@pytest.mark.parametrize("status, etype, code, kind", [(429, "rate_limit_error", None, "rate"),
+                                                        (402, "billing_error", None, "billing"),
+                                                        (401, "authentication_error", None, "auth"),
+                                                        (529, "overloaded_error", None, "busy")])
+def test_real_sdk_errors_fall_back(monkeypatch, status, etype, code, kind):
     seen = []
-    _http_429(monkeypatch, seen)
+    _http(monkeypatch, seen, status, {"type": "error", "error": {"type": etype, "message": "x"}})
+    src = icon.gather_sources(ART, get=fake_web([])).items
+    a, _ = icon.analyse(IMG, "L1", src, ART, "en", icon.Provider("anthropic", icon.CLAUDE_MODEL, key="dummy"))
+    assert len(seen) == 1  # MAX_RETRIES 0 here
+    assert a.error == kind and a.template and a.level2[0].label == "depicts" and a.level3 == []
+    assert a.detail == f"HTTP {status} {etype}"
+
+
+@pytest.mark.parametrize("lang", LANGS)
+def test_real_sdk_billing_error_page_shows_reason_and_template(gallery_app, monkeypatch, lang):
+    seen = []
+    _http(monkeypatch, seen, 402, {"type": "error", "error": {"type": "billing_error", "message": "x"}})
     monkeypatch.setattr(icon, "http_get", fake_web([]))
-    monkeypatch.setenv("GEMINI_API_KEY", "dummy")
-    monkeypatch.setenv("ICON_LLM_ENABLED", "1")
+    monkeypatch.setenv("ICON_LLM_ENABLED", "on")
+    gallery_app.secrets["ANTHROPIC_API_KEY"] = "dummy"
     at = open_example(gallery_app, lang)
     ai_box(at)[0].check().run()
     assert not at.exception, at.exception
     html = html_of(at)
     assert len(seen) == 1
-    assert escape(i18n.t(lang, "icon_ai_rate")) in html and escape(i18n.t(lang, "icon_tpl_h")) in html
-    assert escape(i18n.t(lang, "icon_ai_detail", detail="HTTP 429 RESOURCE_EXHAUSTED")) in html  # the status, no key
+    assert escape(i18n.t(lang, "icon_ai_billing")) in html and escape(i18n.t(lang, "icon_tpl_h")) in html
+    assert escape(i18n.t(lang, "icon_ai_detail", detail="HTTP 402 billing_error")) in html  # the status, no key
+    assert "dummy" not in html
     assert f"<b>{escape(i18n.t(lang, 'icon_f_depicts'))}</b>: Paul Alexandre" in html
     assert escape(i18n.t(lang, "icon_tpl_l3_none")) in html and escape(i18n.t(lang, "icon_ai_l3")) not in html
 
@@ -780,13 +804,13 @@ def test_source_cache_keeps_only_complete_lookups():
     assert len(calls) > m  # a lookup with a failure is not kept
 
 
-def test_answer_not_cached_when_a_source_failed(gemini):
+def test_answer_not_cached_when_a_source_failed(claude):
     for _ in range(2):
-        icon.analyse(IMG, "L1", [], ART, "en", GEMINI, sources_complete=False)
-    assert len(gemini.requests) == 2
+        icon.analyse(IMG, "L1", [], ART, "en", CLAUDE, sources_complete=False)
+    assert len(claude.requests) == 2
     for _ in range(2):
-        icon.analyse(IMG, "L1", [], ART, "en", GEMINI, sources_complete=True)
-    assert len(gemini.requests) == 3
+        icon.analyse(IMG, "L1", [], ART, "en", CLAUDE, sources_complete=True)
+    assert len(claude.requests) == 3
 
 
 def _same_title(years):
@@ -855,61 +879,18 @@ def test_one_word_titles_never_use_the_word_order_fallback():
     assert icon._title_words("Portrait") == frozenset({"portrait"})
 
 
-# ---- Gemini thinking level
-def test_gemini_uses_thinking_level_low_and_retries_without_it_if_rejected(gemini, monkeypatch):
-    icon.analyse(IMG, "L1", [], ART, "en", GEMINI)
-    assert gemini.requests[0]["config"]["thinking_config"] == {"thinking": {"thinking_level": "LOW"}}
-    icon.clear_answer_cache(); gemini.requests.clear()
-    real = gemini.generate_content
-
-    def picky(self, model, contents, config):
-        if "thinking_config" in config:
-            FakeGenai.requests.append({"model": model, "contents": contents, "config": config})
-            raise gemini.APIError(400, "Thinking level is not supported for this model.")
-        return real(self, model, contents, config)
-    monkeypatch.setattr(FakeGenai, "generate_content", picky)
-    a, _ = icon.analyse(IMG, "L1", [], ART, "en", GEMINI)
-    assert a.error is None and not a.template and len(gemini.requests) == 2
-    assert "thinking_config" not in gemini.requests[1]["config"]
-
-
-def test_gemini_sdk_missing_falls_back(monkeypatch):
-    monkeypatch.setitem(sys.modules, "google", None)  # import fails
-    a, _ = icon.analyse(IMG, "L1", [], ART, "en", GEMINI)
-    assert a.template and a.error == "api"
-
-
-# ---- Ollama
-def test_ollama_request_and_answer(monkeypatch):
-    sent = []
-
-    def post(url, payload):
-        sent.append((url, payload))
-        return {"message": {"role": "assistant", "content": GOOD}, "done_reason": "stop"}
-    monkeypatch.setattr(icon, "http_post", post)
-    src = icon.gather_sources(ART, get=fake_web([])).items
-    a, _ = icon.analyse(IMG, "L1", src, ART, "zh", OLLAMA)
-    (url, payload), = sent
-    assert url == "http://localhost:11434/api/chat" and payload["model"] == "qwen2.5vl" and payload["stream"] is False
-    system, user = payload["messages"]
-    assert system == {"role": "system", "content": icon.SYSTEM} and len(user["images"]) == 1 and "繁體中文" in user["content"]
-    assert a.provider == "ollama" and a.level2[0].cites == [0] and a.level3[0].cites == [1] and a.error is None
-
-
-def test_ollama_unreachable_falls_back(monkeypatch):
-    monkeypatch.setattr(icon, "http_post", lambda url, payload: (_ for _ in ()).throw(ConnectionError("refused")))
-    a, _ = icon.analyse(IMG, "L1", [], ART, "en", OLLAMA)
-    assert a.error == "connection" and a.template
-    monkeypatch.setattr(icon, "http_post", lambda url, payload: {"message": {"content": icon.L2 + " A [1]"},
-                                                                 "done_reason": "length"})
-    assert icon.analyse(IMG, "L1", [], ART, "en", OLLAMA)[0].error == "truncated"
+# ---- the SDK missing
+def test_anthropic_sdk_missing_falls_back(monkeypatch):
+    monkeypatch.setitem(sys.modules, "anthropic", None)  # import fails
+    a, _ = icon.analyse(IMG, "L1", [], ART, "en", CLAUDE)
+    assert a.template and a.error == "api" and a.detail == "anthropic not installed"
 
 
 # ---- template (no model)
-def test_template_level2_lists_source_facts_with_citations(gemini):
+def test_template_level2_lists_source_facts_with_citations(claude):
     src = icon.gather_sources(ART, get=fake_web([])).items
     a, docs = icon.analyse(IMG, "L1", src, ART, "en", TEMPLATE)
-    assert a.template and a.error is None and a.level3 == [] and gemini.requests == []  # nothing sent to a model
+    assert a.template and a.error is None and a.level3 == [] and claude.requests == []  # nothing sent to a model
     got = [(s.label, s.text, docs[s.cites[0]].kind) for s in a.level2]
     assert got == [("depicts", "Paul Alexandre", "wikidata"), ("inception", "1909", "wikidata"),
                    ("collection", "Metropolitan Museum of Art", "wikidata"),
@@ -920,12 +901,21 @@ def test_template_level2_lists_source_facts_with_citations(gemini):
     assert a.level2 == [] and a.unconfirmed
 
 
-def test_no_anthropic_left():
+def test_anthropic_only_no_gemini_or_ollama_left():
+    """The final code calls Anthropic only: no Gemini or Ollama code, strings or dependencies; the same anthropic pin
+    in both requirements files (the local demo and Streamlit Cloud)."""
     if not (ROOT / "streamlit_cloud").is_dir():
         pytest.skip("repository-only files (an extracted bundle)")
-    assert "anthropic" not in (APP / "iconography.py").read_text(encoding="utf-8").lower()
-    assert "anthropic" not in (APP / "requirements.txt").read_text(encoding="utf-8").lower()
-    assert "anthropic" not in (ROOT / "streamlit_cloud/requirements.txt").read_text(encoding="utf-8").lower()
+    files = [*APP.glob("*.py"), ROOT / "streamlit_cloud/streamlit_app.py", APP / "requirements.txt",
+             ROOT / "streamlit_cloud/requirements.txt", APP / "README.md", ROOT / ".gitignore"]
+    for f in files:
+        text = f.read_text(encoding="utf-8").lower()
+        for word in ("gemini", "genai", "ollama", "generativelanguage"):
+            assert word not in text, (f.name, word)
+    pins = [{l.split("#")[0].strip() for l in (f).read_text(encoding="utf-8").splitlines() if l.startswith("anthropic")}
+            for f in (APP / "requirements.txt", ROOT / "streamlit_cloud/requirements.txt")]
+    assert pins[0] == pins[1] == {"anthropic==2.22.0"}
+    assert (APP / ".streamlit/secrets.toml.example").read_text(encoding="utf-8").count("ANTHROPIC_API_KEY") >= 1
 
 
 # ---- Level 2 without a model: cited sentences in both languages
@@ -1165,14 +1155,14 @@ def test_source_lookup_switched_off_looks_nothing_up(gallery_app, monkeypatch, l
     assert escape(i18n.t(lang, "icon_q_portrait_1")) in html  # Level 3 still there
 
 
-def test_llm_flag_is_off_by_default_and_needs_a_true_value(monkeypatch):
-    monkeypatch.setenv("GEMINI_API_KEY", "k")
-    for v in ("", "0", "false", "no", "off", "maybe"):
+def test_llm_flag_is_on_by_default_and_off_needs_an_off_value(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+    for v in ("0", "false", "no", "off", "OFF"):
         monkeypatch.setenv("ICON_LLM_ENABLED", v)
         assert not icon.llm_enabled() and icon.provider().name == "template", v
-    for v in ("1", "true", "Yes", "ON"):
+    for v in ("", "1", "true", "Yes", "on", "maybe"):
         monkeypatch.setenv("ICON_LLM_ENABLED", v)
-        assert icon.llm_enabled() and icon.provider().name == "gemini", v
+        assert icon.llm_enabled() and icon.provider().name == "anthropic", v
 
 
 # ================================================================ the app
@@ -1200,52 +1190,58 @@ def open_example(at, lang, i=EX):
     return at
 
 
-def provider_name(prov):
-    return f"Google Gemini, {icon.GEMINI_MODEL}" if prov == "gemini" else f"Ollama, {icon.OLLAMA_MODEL}"
+def provider_name():
+    return f"Anthropic Claude, {icon.CLAUDE_MODEL}"
 
 
 def ai_box(at):
     return [c for c in at.checkbox if c.key and c.key.startswith("icon_ai_")]
 
 
+def with_claude(at, monkeypatch, key="test-key"):
+    """The AI analysis on, with a test key given as the app's st.secrets (AppTest.secrets): the developer's own
+    .streamlit/secrets.toml is never read by these tests."""
+    monkeypatch.setenv("ICON_LLM_ENABLED", "on")
+    at.secrets["ANTHROPIC_API_KEY"] = key
+    return at
+
+
 @pytest.mark.parametrize("lang", LANGS)
-@pytest.mark.parametrize("prov", ["gemini", "ollama", "template"])
-def test_model_opt_in_off_by_default_and_no_network(gallery_app, gemini, monkeypatch, lang, prov):
+@pytest.mark.parametrize("state", ["claude", "no_key", "off"])
+def test_model_opt_in_off_by_default_and_no_network(gallery_app, claude, monkeypatch, lang, state):
     calls = []
     monkeypatch.setattr(icon, "http_get", lambda *a, **k: calls.append(a) or {})
-    monkeypatch.setattr(icon, "http_post", lambda *a, **k: calls.append(a) or {})
-    if prov == "gemini":
-        monkeypatch.setenv("GEMINI_API_KEY", "test-key")
-        monkeypatch.setenv("ICON_LLM_ENABLED", "1")
-    elif prov == "ollama":
-        monkeypatch.setenv("ICON_LLM_PROVIDER", "ollama")
-        monkeypatch.setenv("ICON_LLM_ENABLED", "1")
+    if state == "claude":
+        with_claude(gallery_app, monkeypatch)
+    elif state == "no_key":
+        with_claude(gallery_app, monkeypatch, key="")  # enabled, but no key in secrets or the environment
+    else:
+        gallery_app.secrets["ANTHROPIC_API_KEY"] = "test-key"  # a key, but ICON_LLM_ENABLED off (the autouse fixture)
     at = open_example(gallery_app, lang)  # ICON_SOURCES off (tests/conftest.py): the lookup's own tests turn it on
     box = ai_box(at)
     html = html_of(at)
-    if prov == "template":  # the default: no tickbox at all
-        assert box == [] and escape(i18n.t(lang, "icon_ai_x_template")) not in html
-    else:
-        want_label = i18n.t(lang, "icon_ai_opt_in", provider=provider_name(prov))
+    no_key = escape(i18n.t(lang, "icon_ai_no_key"))
+    if state == "claude":  # a tickbox, unticked: nothing is sent until the viewer ticks it
+        want_label = i18n.t(lang, "icon_ai_opt_in", provider=provider_name())
         assert len(box) == 1 and box[0].value is False and box[0].label == want_label
-        note = {"gemini": i18n.t(lang, "icon_ai_x_gemini", model=icon.GEMINI_MODEL),
-                "ollama": i18n.t(lang, "icon_ai_x_ollama", url=icon.OLLAMA_URL, model=icon.OLLAMA_MODEL)}[prov]
-        assert escape(note) in html
+        assert escape(i18n.t(lang, "icon_ai_x_anthropic", model=icon.CLAUDE_MODEL)) in html and no_key not in html
+    elif state == "no_key":  # a friendly note instead of the tickbox; Level 2 from the sources
+        assert box == [] and no_key in html
+    else:  # switched off on purpose: no tickbox and no note
+        assert box == [] and no_key not in html
     assert escape(i18n.t(lang, "icon_l2_note")) in html
-    assert calls == [] and gemini.requests == [] and gemini.clients == []
+    assert calls == [] and claude.requests == [] and claude.keys == []
     assert at.text_area[0].label == i18n.t(lang, "icon_l3_box")  # the participant's own box is still there
 
 
 @pytest.mark.parametrize("lang", LANGS)
-def test_gemini_opt_in_shows_cited_levels_2_and_3_above_the_own_box(gallery_app, gemini, monkeypatch, lang):
+def test_claude_opt_in_shows_cited_levels_2_and_3_above_the_own_box(gallery_app, claude, monkeypatch, lang):
     monkeypatch.setattr(icon, "http_get", fake_web([]))
-    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
-    monkeypatch.setenv("ICON_LLM_ENABLED", "1")
-    at = open_example(gallery_app, lang)
+    at = open_example(with_claude(gallery_app, monkeypatch), lang)
     ai_box(at)[0].check().run()
     assert not at.exception, at.exception
     html = html_of(at)
-    assert escape(i18n.t(lang, "icon_ai_l2", provider=f"Google Gemini, {icon.GEMINI_MODEL}")) in html
+    assert escape(i18n.t(lang, "icon_ai_l2", provider=provider_name())) in html
     assert escape(i18n.t(lang, "icon_ai_l3")) in html
     assert "The sitter is Paul Alexandre,<sup>" in html and "Painted in 1909.<sup>" in html
     assert 'href="https://www.wikiart.org/en/amedeo-modigliani/portrait-of-paul-alexandre-1909"' in html
@@ -1256,20 +1252,32 @@ def test_gemini_opt_in_shows_cited_levels_2_and_3_above_the_own_box(gallery_app,
     assert escape(i18n.t(lang, "icon_l2_note")) in html  # the example's own metadata stays
     assert at.text_area[0].label == i18n.t(lang, "icon_l3_box")
     assert html.index(escape(i18n.t(lang, "icon_ai_l3"))) < html.index(escape(i18n.t(lang, "icon_l3_private")))
-    assert len(gemini.requests) == 1
-    assert ("繁體中文" in gemini.requests[0]["contents"][1]) == (lang == "zh")
+    assert len(claude.requests) == 1 and claude.keys == ["test-key"]
+    assert ("繁體中文" in prompt_of(claude.requests[0])) == (lang == "zh")
     at.run()  # a rerun reuses the session's answer
-    assert len(gemini.requests) == 1
+    assert len(claude.requests) == 1
+
+
+def test_a_new_session_reuses_the_answer_without_billing_again(claude, monkeypatch):
+    """The answer cache is per process, not per session: a second viewer ticking the box for the same example and
+    language gets the stored answer."""
+    from streamlit.testing.v1 import AppTest
+    monkeypatch.setattr(icon, "http_get", fake_web([]))
+    monkeypatch.setenv("APP_MODE", "gallery")
+    for _ in range(2):
+        at = with_claude(AppTest.from_file(str(APP / "streamlit_app.py"), default_timeout=120), monkeypatch)
+        at = open_example(at, "en")
+        ai_box(at)[0].check().run()
+        assert not at.exception, at.exception
+    assert len(claude.requests) == 1
 
 
 @pytest.mark.parametrize("lang", LANGS)
-def test_page_shows_seen_in_the_image_emotion_note_and_progress(gallery_app, gemini, monkeypatch, lang):
+def test_page_shows_seen_in_the_image_emotion_note_and_progress(gallery_app, claude, monkeypatch, lang):
     monkeypatch.setattr(icon, "http_get", fake_web([]))
-    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
-    monkeypatch.setenv("ICON_LLM_ENABLED", "1")
-    gemini.text = (icon.L2 + "\nThe sitter is Paul Alexandre [1]. He sits with folded hands [image]. Viewers feel "
+    claude.text = (icon.L2 + "\nThe sitter is Paul Alexandre [1]. He sits with folded hands [image]. Viewers feel "
                    "uneasy, at 22.5% fear [6]. Saint Paul looks on [image].\n" + icon.L3 + "\nPainted in 1909 [2].")
-    at = open_example(gallery_app, lang)
+    at = open_example(with_claude(gallery_app, monkeypatch), lang)
     ai_box(at)[0].check().run()
     assert not at.exception, at.exception
     html = html_of(at)
@@ -1277,20 +1285,19 @@ def test_page_shows_seen_in_the_image_emotion_note_and_progress(gallery_app, gem
     assert "He sits with folded hands." + seen in html  # [image]: a label, not a link, and not grey
     assert escape(i18n.t(lang, "icon_flag_emotion")) in html
     assert f'<span class="af-uncited" title="{escape(i18n.t(lang, "icon_named_x"))}"> Saint Paul looks on.</span>' in html
-    import visual
-    prompt = gemini.requests[0]["contents"][1]
+    prompt = prompt_of(claude.requests[0])
     assert "approximate colour names" in prompt and re.search(r"#[0-9A-F]{6} \((very |)(dark |light |)[a-z -]+\) \d+%", prompt)
     assert [x.label for x in at.status] == [i18n.t(lang, "icon_prog_done")]  # the progress status, finished
 
 
 @pytest.mark.parametrize("lang", LANGS)
-def test_template_level2_page_cites_every_sentence_and_shows_guided_questions(gallery_app, gemini, monkeypatch, lang):
-    """The default (ICON_LLM_ENABLED off, ICON_SOURCES on): even with a Gemini key configured no model is asked; the
-    sources are looked up as soon as the example opens, with no tickbox, and Level 2 is written from them, one cited
-    sentence per fact; Level 3 shows guided questions for the example's genre (portrait) above the participant's own
-    box, and no AI draft."""
+def test_template_level2_page_cites_every_sentence_and_shows_guided_questions(gallery_app, claude, monkeypatch, lang):
+    """ICON_LLM_ENABLED off, ICON_SOURCES on: even with a key configured no model is asked; the sources are looked up
+    as soon as the example opens, with no tickbox, and Level 2 is written from them, one cited sentence per fact;
+    Level 3 shows guided questions for the example's genre (portrait) above the participant's own box, and no AI
+    draft."""
     monkeypatch.setattr(icon, "http_get", fake_web([]))
-    monkeypatch.setenv("GEMINI_API_KEY", "test-key")  # a key alone does not turn the LLM on
+    gallery_app.secrets["ANTHROPIC_API_KEY"] = "test-key"  # a key, switched off
     monkeypatch.delenv("ICON_SOURCES")  # the app's default: on
     at = open_example(gallery_app, lang)
     assert not at.exception, at.exception
@@ -1299,7 +1306,7 @@ def test_template_level2_page_cites_every_sentence_and_shows_guided_questions(ga
     assert ai_box(at) == []
     assert escape(i18n.t(lang, "icon_subj_h")) not in html  # possible subjects: uploads only
     assert escape(i18n.t(lang, "icon_ai_x_template")) in html  # what is looked up, and that the image is not sent
-    assert gemini.requests == [] and gemini.clients == []
+    assert claude.requests == [] and claude.keys == []
     assert escape(i18n.t(lang, "icon_l2_src_h")) in html
     depicts = escape(i18n.t(lang, "icon_s_depicts", v="Paul Alexandre"))
     assert depicts + '<sup><a href="https://www.wikidata.org/wiki/Q139401816"' in html
@@ -1317,63 +1324,60 @@ def test_template_level2_page_cites_every_sentence_and_shows_guided_questions(ga
     assert [x.label for x in at.status] == [i18n.t(lang, "icon_prog_done")]
 
 
-def test_gemini_rate_limit_shows_the_template_with_a_note(gallery_app, gemini, monkeypatch):
+@pytest.mark.parametrize("lang", LANGS)
+@pytest.mark.parametrize("status, etype, code, msg", [(429, "rate_limit_error", None, "icon_ai_rate"),
+                                                      (402, "billing_error", None, "icon_ai_billing"),
+                                                      (429, "rate_limit_error", "enforced_spend_limit_reached",
+                                                       "icon_ai_billing"),
+                                                      (401, "authentication_error", None, "icon_ai_auth"),
+                                                      (529, "overloaded_error", None, "icon_ai_busy")])
+def test_api_errors_show_a_bilingual_note_and_the_sources_level2(gallery_app, claude, monkeypatch, lang, status,
+                                                                 etype, code, msg):
     monkeypatch.setattr(icon, "http_get", fake_web([]))
-    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
-    monkeypatch.setenv("ICON_LLM_ENABLED", "1")
-    gemini.raises = gemini.APIError(429, "RESOURCE_EXHAUSTED")
-    at = open_example(gallery_app, "en")
+    claude.raises = api_error(status, etype, code)
+    at = open_example(with_claude(gallery_app, monkeypatch), lang)
     ai_box(at)[0].check().run()
+    assert not at.exception and not at.error, (at.exception, [e.value for e in at.error])
     html = html_of(at)
-    assert escape(i18n.t("en", "icon_ai_rate")) in html and escape(i18n.t("en", "icon_tpl_h")) in html
-    assert "<b>Depicts</b>: Paul Alexandre" in html
+    assert escape(i18n.t(lang, msg)) in html and escape(i18n.t(lang, "icon_tpl_h")) in html
+    assert f"<b>{escape(i18n.t(lang, 'icon_f_depicts'))}</b>: Paul Alexandre" in html
+    assert at.text_area[0].label == i18n.t(lang, "icon_l3_box")
 
 
-def test_opt_in_with_sources_offline_still_answers(gallery_app, gemini, monkeypatch):
+def test_opt_in_with_sources_offline_still_answers(gallery_app, claude, monkeypatch):
     def offline(*a, **k):
         raise ConnectionError("offline")
     monkeypatch.setattr(icon, "http_get", offline)
-    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
-    monkeypatch.setenv("ICON_LLM_ENABLED", "1")
-    at = open_example(gallery_app, "en")
+    at = open_example(with_claude(gallery_app, monkeypatch), "en")
     ai_box(at)[0].check().run()
     assert not at.exception, at.exception
     assert escape(i18n.t("en", "icon_sources_failed", names="Wikidata")) in html_of(at)
-    prompt = gemini.requests[0]["contents"][1]
+    prompt = prompt_of(claude.requests[0])
     assert "[1] WikiArt:" in prompt and "[2] Level 1" in prompt and "[3]" not in prompt
 
 
 @pytest.mark.parametrize("lang", LANGS)
-@pytest.mark.parametrize("prov", ["gemini", "ollama", "template"])
-def test_privacy_wording_names_the_provider(gallery_app, gemini, monkeypatch, lang, prov):
-    if prov == "gemini":
-        monkeypatch.setenv("GEMINI_API_KEY", "test-key")
-        monkeypatch.setenv("ICON_LLM_ENABLED", "1")
-    elif prov == "ollama":
-        monkeypatch.setenv("ICON_LLM_PROVIDER", "ollama")
-        monkeypatch.setenv("ICON_LLM_ENABLED", "1")
-    at = gallery_app
+@pytest.mark.parametrize("prov", ["anthropic", "template"])
+def test_privacy_wording_names_the_provider(gallery_app, claude, monkeypatch, lang, prov):
+    at = with_claude(gallery_app, monkeypatch) if prov == "anthropic" else gallery_app
     at.run()
     if lang != "en":
         at.radio(key="lang").set_value(lang).run()
     at.radio(key="page").set_value("about").run()
-    want = {"gemini": i18n.t(lang, "privacy_ai_gemini"), "ollama": i18n.t(lang, "privacy_ai_ollama", url=icon.OLLAMA_URL),
-            "template": i18n.t(lang, "privacy_ai_template")}[prov]
+    want = i18n.t(lang, f"privacy_ai_{prov}")
+    other = i18n.t(lang, "privacy_ai_template" if prov == "anthropic" else "privacy_ai_anthropic")
     html = html_of(at)
-    assert escape(i18n.t(lang, "about_privacy") + " " + want) in html
-    others = {"gemini", "ollama", "template"} - {prov}
-    for o in others:
-        assert escape(i18n.t(lang, f"privacy_ai_{o}", url=icon.OLLAMA_URL) if o == "ollama"
-                      else i18n.t(lang, f"privacy_ai_{o}")) not in html
-    if prov == "gemini":
-        assert "Google" in want and ("improve" in want or "改善" in want)
+    assert escape(i18n.t(lang, "about_privacy") + " " + want) in html and escape(other) not in html
+    if prov == "anthropic":
+        assert "Anthropic" in want and "30" in want and ("train" in want or "訓練" in want)
     llm_note = i18n.t(lang, "about_panofsky_llm", provider="")[:12]
     assert (escape(llm_note) in html) == (prov != "template")  # the About text says when a model is enabled
+    assert claude.requests == []
 
 
 @pytest.mark.parametrize("lang", LANGS)
 def test_default_privacy_wording_says_uploads_never_leave_the_server(gallery_app, monkeypatch, lang):
-    monkeypatch.setenv("GEMINI_API_KEY", "test-key")  # configured but not enabled: the wording must not mention it
+    gallery_app.secrets["ANTHROPIC_API_KEY"] = "test-key"  # configured but switched off: the wording must not say it
     at = gallery_app
     at.run()
     if lang != "en":
@@ -1383,8 +1387,8 @@ def test_default_privacy_wording_says_uploads_never_leave_the_server(gallery_app
     text = i18n.t(lang, "privacy_ai_template")
     assert escape(i18n.t(lang, "about_privacy") + " " + text) in html
     assert ("never leave the server" in text) if lang == "en" else ("絕不會離開伺服器" in text)
-    assert "Gemini" not in html and "Ollama" not in html
-    for k in ("upload_privacy", "about_privacy", "icon_ai_x_template"):
+    assert "Anthropic" not in html and "Claude" not in html
+    for k in ("upload_privacy", "about_privacy", "icon_ai_x_template", "privacy_ai_anthropic"):
         assert ("this computer" not in i18n.t(lang, k)) and ("本機" not in i18n.t(lang, k)), k
 
 
@@ -1394,7 +1398,7 @@ def test_study_app_does_not_use_the_ai_analysis():
     tree = ast.parse((ROOT / "study" / "study_app.py").read_text(encoding="utf-8"))
     mods = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names} | \
         {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
-    assert not mods & {"iconography", "streamlit_app", "google.genai", "requests"}
+    assert not mods & {"iconography", "streamlit_app", "anthropic", "requests"}
 
 
 def _full_live_ready():

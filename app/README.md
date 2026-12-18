@@ -336,19 +336,20 @@ languages; e.g. "Who was the portrait made for?" → Sitter / Family / Instituti
 (`app/interpretation.py`) builds the PDF or text file only when its button is clicked, reading the answers as they
 are at that moment, and keeps nothing on the server. Without fpdf2 only the text file is offered.
 
-**LLM draft (disabled).** The earlier AI draft of Levels 2 and 3 is kept in the code but off unless
-`ICON_LLM_ENABLED` is `true` (environment, else `.streamlit/secrets.toml`); a Gemini key alone does not turn it on.
-When it is enabled, the box sends the image, Level 1 and the sources to the provider set by `ICON_LLM_PROVIDER`,
-the About page and privacy notices say so, and the rest of this section applies:
+**AI analysis (Claude, opt-in).** With an Anthropic API key configured (`ANTHROPIC_API_KEY`, read from
+`st.secrets` first, then the environment), Level 2 shows a tickbox, off by default: "Send this image to an AI model
+(Anthropic Claude, claude-haiku-5-5) for Level 2/3 analysis". Nothing goes to Anthropic until the viewer ticks it.
+The model ID is `CLAUDE_MODEL` in `app/iconography.py`, the one place to change it. `ICON_LLM_ENABLED = "off"` (or
+`false`, `0`, `no`) switches the analysis off without removing the key; the test suite does so.
 
-| provider | when | what is sent | Level 2 | Level 3 |
+| state | when | what is sent | Level 2 | Level 3 |
 |---|---|---|---|---|
-| `gemini` (default) | `GEMINI_API_KEY` is set | image, Level 1, sources → Google's Gemini API (`ICON_GEMINI_MODEL`, default `gemini-3.6-flash`) | AI analysis with `[n]` citations | AI draft with `[n]` citations |
-| `ollama` | `ICON_LLM_PROVIDER = "ollama"` | the same → the Ollama server at `ICON_OLLAMA_URL` (default `http://localhost:11434`, model `ICON_OLLAMA_MODEL`, default `qwen2.5vl`) | AI analysis with `[n]` citations | AI draft with `[n]` citations |
-| template | no Gemini key, `ICON_LLM_PROVIDER = "none"`, or the model call failed | nothing (only the source lookups) | the facts the sources give (depicts, main subject, Iconclass, commissioned by, date, location, collection, Wikipedia summary, museum subject terms), each with its source | guided questions only |
+| Claude | a key is set and the viewer ticked the box | image (JPEG, at most 1024 px, no EXIF), Level 1, sources → Anthropic's Messages API | AI analysis with `[n]` citations | AI draft with `[n]` citations |
+| no key | no `ANTHROPIC_API_KEY` | nothing; a note says the AI analysis is not available on this server | the sources' cited sentences | guided questions only |
+| request failed | auth, billing / spend limit, rate limit, overloaded, network, refusal | (the failed request) | a note with the reason, then the facts the sources give (depicts, main subject, Iconclass, commissioned by, date, location, collection, Wikipedia summary, museum subject terms), each with its source | guided questions only |
 
-The image is re-encoded as JPEG (at most 1568 px, without EXIF). Neither Gemini nor Ollama has a citations API, so
-the sources go into the prompt as numbered documents and the model must end every factual sentence with `[n]`, and
+The Messages API has a citations feature for documents, but the app keeps its own format (it also needs `[image]`
+and the post-checks below), so the sources go into the prompt as numbered documents and the model must end every factual sentence with `[n]`, and
 every sentence about what is only visible in the image with `[image]` (shown as "AI description of the image (not
 verified)", not a link); it must never cite a document for something only visible. `[image]` sentences are
 pre-iconographic: they may describe people, objects, poses, setting and light ("a woman holds an infant on her
@@ -365,40 +366,51 @@ or any other proper name) loses the marker and is shown grey; and a sentence tha
 into what viewers feel or experience gets a note that they are the model's estimate of how ArtEmis annotators would
 respond (the prompt asks for that wording). The checks cover the Level 1 description only: a sentence that cites
 WikiArt, Wikidata, Wikipedia or a museum record for something those do not say is not detected, so the drafts are
-labelled as drafts. Gemini runs with `thinking_level` LOW (lower latency); while the page waits it shows which step
-is running. A Gemini "high demand" error (HTTP 500/503) is retried once after 3 s; if it persists, the page says
-the model is busy and shows the facts template. Gemini errors are logged to stderr with their HTTP status and the
-service's message only (never the key or the prompt). An unrecognised image gets only
-attribute-based hypotheses labelled "unconfirmed", and no Level 3 draft. The answer is kept for the session only
-and is not part of the JSON download. Model answers are also cached in memory (this process only, never on disk,
-at most 256) under the image's SHA-256, provider, model, `PROMPT_VERSION` and a hash of the prompt (language,
-sources, Level 1), so the same request is not sent to Gemini or Ollama twice; errors and cut-off answers are not
-cached, nor is an answer built while a source was unavailable. Bump `PROMPT_VERSION` in `app/iconography.py`
-after changing the prompt (the cache holds the model's raw text; the post-checks run on it afterwards). The privacy notices (upload box, About page, the box itself) name the provider
+labelled as drafts. While the page waits it shows which step is running. An
+unrecognised image gets only attribute-based hypotheses labelled "unconfirmed", and no Level 3 draft. The answer is
+not part of the JSON download. The privacy notices (upload box, About page, the box itself) name the provider
 actually configured.
 
-**Gemini free tier.** Under the Gemini API Additional Terms of Service (unpaid services), Google uses submitted
-content and responses to improve its products, human reviewers may read them, and Google asks users not to submit
-sensitive, confidential or personal information; paid (billed Cloud project) use is not used for product
-improvement. The opt-in text (shown only with `ICON_LLM_ENABLED`) says so. For images that must not leave the computer, use Ollama.
+**Cost guards.** `MAX_OUTPUT_TOKENS = 800` per answer (Level 2 and the Level 3 draft together; a longer answer is
+cut off and labelled so), with thinking off (`THINKING`) so the whole budget goes to the answer. The image is
+downscaled to at most `IMAGE_MAX_PX = 1024` px. Prompt caching: the breakpoint is on the image, so the cached prefix
+is the system prompt plus the image; the system prompt alone (about 450 tokens) is below Haiku 5.5's 512-token
+minimum and would not be cached on its own. Answers are cached in memory (this process, shared by all sessions,
+never on disk, at most 256) under the image's SHA-256, provider, model, `PROMPT_VERSION` and a hash of the prompt
+(language, sources, Level 1), and each session also keeps its own answer, so reruns, a second viewer or a reload
+asking the same thing are not billed again. Failures are not cached (asked again next time), nor is an answer built
+while a source was unavailable; a cut-off answer is cached (asking again would most likely be cut off again). Bump
+`PROMPT_VERSION` after changing the prompt (the cache holds the model's raw text; the post-checks run on it
+afterwards). The SDK retries 429, 5xx, 529 and connection errors once (`MAX_RETRIES`), with backoff. Each answer's
+token counts (input, cache read and write, output) are logged at INFO level, without the prompt or the answer.
+
+**Errors.** A failed request never stops the page: it shows a short note in the page language and the HTTP status
+and error type, for example "(details: HTTP 402 billing_error)", then the facts from the sources. Errors are
+classified by status, `error.type` and `error.details.error_code` (never by message text): 401/403 a rejected key;
+402, `billing_error` or a `*_spend_limit_reached` code (a 429 when the organisation's spend limit is reached) the
+account is out of credit or at its limit; 429 too many requests; 500/529 overloaded; a refusal (`stop_reason`
+`refusal`) the model declined. They are logged to stderr with the status, error type and request ID only, never
+the key or the prompt. Without the `anthropic` package the box still works and reports a service error.
+
+**Privacy.** The opt-in text says what is sent and that, under Anthropic's commercial terms, API inputs and outputs
+are not used for training by default and are deleted within 30 days unless Anthropic must keep them longer (for
+example to enforce its Usage Policy, or by law); checked 2026-12-18 on privacy.claude.com ("Is my data used for
+model training?", "How long do you store my organization's data?"). Re-check before a study.
 
 **WikiArt links.** The index stores no WikiArt URL; the ArtEmis ID is WikiArt's artist slug and image file name,
 which is the artwork's page address for 20 of 20 random index entries. File names ending in `(n)` (1,693 entries,
 second images with the same name) have no derivable page address (`-n` opened for 3 of 10), so they link to the
 artist's WikiArt page, labelled as such. When Wikidata links the artwork, its WikiArt ID (P6002) gives the real page.
 
-**Errors.** A failed model request shows its reason and its HTTP status (or the exception class), for example
-"(details: HTTP 429 RESOURCE_EXHAUSTED)"; an invalid or revoked key (HTTP 400 "API key not valid") is reported as a
-rejected key.
-
-Configure in `.streamlit/secrets.toml` (gitignored and never bundled):
+**The key.** Locally, copy `app/.streamlit/secrets.toml.example` to `app/.streamlit/secrets.toml` (the repository
+root's `.streamlit` is a link to `app/.streamlit`, so `streamlit run app/streamlit_app.py` from the root reads it)
+and fill in the key. On Streamlit Community Cloud, paste the same line into the app's **Settings → Secrets**.
+`secrets.toml` is gitignored and `app/package.sh` deletes it from the bundle.
 
 ```toml
+ANTHROPIC_API_KEY = "sk-ant-..."   # the opt-in AI analysis (Claude)
+# ICON_LLM_ENABLED = "off"         # keep the key, switch the AI analysis off
 # ICON_SOURCES = "off"             # on by default: Level 2 looks up published sources (never the image)
-# ICON_LLM_ENABLED = true          # off by default: Level 2 from templates, nothing sent to a model
-# GEMINI_API_KEY = "..."           # Google AI Studio key (used only with ICON_LLM_ENABLED)
-# ICON_LLM_PROVIDER = "ollama"     # or "none" for the template only
-# ICON_OLLAMA_MODEL = "qwen2.5vl"  # after `ollama pull qwen2.5vl`
 # ICON_MATCH_THRESHOLD = 0.95
 # ICON_MATCH_MARGIN = 0.02
 ```

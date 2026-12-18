@@ -9,3 +9,20 @@ os.environ["ICON_SOURCES"] = "off"
 # The artwork index likewise: cloud_live would download the Cloud index from Hugging Face at startup. Off here; the
 # tests that need an index set ICON_INDEX themselves (local file, or ICON_INDEX_PATH: a copy of the Cloud index).
 os.environ["ICON_INDEX"] = "off"
+# The AI analysis (Claude, Anthropic API) likewise: off for every test and every app a test starts, whatever key is
+# in .streamlit/secrets.toml. The tests about it set ICON_LLM_ENABLED on, give a test key (AppTest.secrets) and fake
+# the client; the guard below fails any test that would build a real Anthropic client (a real, billed request).
+os.environ["ICON_LLM_ENABLED"] = "off"
+
+import sys  # noqa: E402
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _no_real_anthropic_client(monkeypatch):
+    icon = sys.modules.get("iconography")  # imported by the test module (or the app it runs) before this runs
+    if icon is not None and hasattr(icon, "_client"):
+        def refuse(key):
+            raise AssertionError("a test tried to build a real Anthropic client")
+        monkeypatch.setattr(icon, "_client", refuse)
