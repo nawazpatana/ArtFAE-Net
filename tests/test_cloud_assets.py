@@ -238,6 +238,6 @@ def test_live_mode_opens_only_tracked_files_and_fits_in_cloud_memory(tmp_path):
     assert {f"app/assets/models/{m}/s{s}/best.pt" for m in ("r1", "r3") for s in range(42, 47)} <= opened
     assert "app/assets/text_embeddings.npz" in opened
     assert sorted(p for p in opened if p not in files) == [], "opened in live mode but not in git"
-    assert out["index"] == 117_712 and out["recognised"]  # the Cloud index is loaded and identifies the example
+    assert out["index"] == 117_713 and out["recognised"]  # the Cloud index is loaded and identifies the example
     print(f"live mode peak RSS with the Cloud index: {out['peak_rss_mib']:.0f} MiB (limit {CLOUD_MEMORY_LIMIT_MIB:.0f})")
     assert out["peak_rss_mib"] < CLOUD_MEMORY_LIMIT_MIB, out["peak_rss_mib"]

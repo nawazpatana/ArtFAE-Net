@@ -88,12 +88,13 @@ DEFAULT_THRESHOLD = 0.95
 DEFAULT_MARGIN = 0.02  # top-1 must also beat the nearest different artwork by this much (ICON_MATCH_MARGIN)
 DUPLICATE_SIM = 0.97   # index entries this similar to the top-1 are the same image filed twice: not "different"
 # The index for Streamlit Cloud (scripts/build_cloud_index.py): float16 CLIP embeddings + metadata, no images. Since
-# 1.13.0 the extended index (117,712 works: 80,031 ArtEmis + 37,681 WikiArt-only), byte-identical to the local
-# app/assets/wikiart_index.npz; before, wikiart_index_cloud.npz (49,011 ArtEmis works, revision b2864661…).
+# 1.13.0 the extended index, byte-identical to the local app/assets/wikiart_index.npz: since 1.14.2 117,713 works
+# (80,031 ArtEmis + 37,681 WikiArt-only + 1 curated from Wikidata, revision 097dd2b3…); 1.13.0-1.14.1 117,712
+# (revision f49fc903…); before, wikiart_index_cloud.npz (49,011 ArtEmis works, revision b2864661…).
 # Downloaded at startup; any other bytes (another commit, a changed or truncated file) are refused.
 CLOUD_INDEX = {"repo": "nawazishpatana/artfae-wikiart-index", "file": "wikiart_index_full.npz",
-               "revision": "f49fc90372af3143f5e79ea115977a20e43ebf8f",
-               "sha256": "cac82fdb96e2233882e8f2ce8ad00551cd417e35dd135ec4c15495b964f63ac2"}
+               "revision": "097dd2b37ddc4ddbb0e17eb446ba470d54cb5a80",
+               "sha256": "9f3c0a6acbeba45049ca5906a29af5abf56da534179580d9399d359ad46856e5"}
 NEIGHBOURS = 3         # an unidentified image: Level 2 reports the sources of this many most similar WikiArt works
 SUBJECTS_JSON = core.ASSETS / "iconclass_subjects.json"
 SUBJECTS_NPZ = core.ASSETS / "iconclass_subjects.npz"
@@ -186,7 +187,7 @@ FULL_FIELDS = CLOUD_FIELDS + ("source", "viewer_top", "viewer_share", "n_votes")
 
 @dataclass
 class Index:
-    """Kept small, as cloud_live runs in about 2 GB: float16 embeddings (about 181 MB for 117,712 artworks) and the
+    """Kept small, as cloud_live runs in about 2 GB: float16 embeddings (about 181 MB for 117,713 artworks) and the
     metadata as one UTF-8 blob of JSON lines, decoded one row at a time (fixed-width string arrays would add ~80 MB)."""
     embeddings: np.ndarray  # (N, 768) float16, L2-normalised; scored in float32 chunks
     meta: bytes | np.ndarray  # one JSON array per artwork, in `fields` order (bytes, or a memory-mapped uint8 array)

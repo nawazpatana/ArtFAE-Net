@@ -218,7 +218,7 @@ def test_peak_memory_three_uploads_under_2_1gb(tmp_path):
     out = run_script(code, payload=(upload_bytes("JPEG", 8), uploads),
                      env_extra={"ICON_INDEX": "hub", "ICON_INDEX_PATH": str(copy)})
     assert out.returncode == 0, out.stderr[-4000:]
-    assert "artwork index: 117,712 artworks" in out.stderr, out.stderr[-2000:]
+    assert "artwork index: 117,713 artworks" in out.stderr, out.stderr[-2000:]
     peak = float(next(l for l in out.stdout.splitlines() if l.startswith("PEAK_MB ")).split()[1])
     anon = float(next(l for l in out.stdout.splitlines() if l.startswith("PEAK_ANON_MB")).split()[1])
     import torch

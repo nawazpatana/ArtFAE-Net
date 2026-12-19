@@ -339,16 +339,17 @@ are made exactly as the index's small copies; the others are made differently, s
 
 The gap to the next work stays ≥ 0.16 throughout. A curated work is averaged; WikiArt and ArtEmis works are not.
 
-Streamlit Cloud gets the work only once this index is uploaded to the dataset and `CLOUD_INDEX` is re-pinned.
+Streamlit Cloud has it since 1.14.2 (dataset revision `097dd2b3…`, the same bytes).
 
 **On Streamlit Cloud.** In `cloud_live` the app downloads the index at startup from the public
 Hugging Face dataset [`nawazishpatana/artfae-wikiart-index`](https://huggingface.co/datasets/nawazishpatana/artfae-wikiart-index):
-since 1.13.0 `wikiart_index_full.npz`, 170,992,952 bytes, the extended index itself (117,712 float16 embeddings:
-80,031 ArtEmis + 37,681 WikiArt-only works, with title, artist, year, style, WikiArt URL, source and the ArtEmis
+since 1.13.0 `wikiart_index_full.npz`, the extended index itself; since 1.14.2 170,994,423 bytes (117,713 float16
+embeddings: 80,031 ArtEmis + 37,681 WikiArt-only works + 1 curated work from Wikidata; 1.13.0-1.14.1: the 117,712-work
+file, revision `f49fc903…`, SHA-256 `cac82fdb…3ac2`), with title, artist, year, style, WikiArt URL, source and the ArtEmis
 votes; no images), byte-identical to `app/assets/wikiart_index.npz`. Before 1.13.0 Cloud used
 `wikiart_index_cloud.npz` (71,176,230 bytes, the 49,011 ArtEmis works, revision `b2864661…`), which stays in the
-dataset. The file is pinned in `app/iconography.py` (`CLOUD_INDEX`) by dataset revision (`f49fc903…`) **and** SHA-256
-(`cac82fdb…3ac2`); a file that does not match is refused, and the app then behaves as without an index. The download
+dataset. The file is pinned in `app/iconography.py` (`CLOUD_INDEX`) by dataset revision (`097dd2b3…`) **and** SHA-256
+(`9f3c0a6a…56e5`); a file that does not match is refused, and the app then behaves as without an index. The download
 and load run in a background thread, so the page is not blocked; an upload waits for it (at most 180 s). An identified
 upload then gets the same card and Level 2 sources as a gallery example; for an unidentified one the 3 most similar
 WikiArt works, with their similarity and links, are listed under "How this was found" as "Visually similar works

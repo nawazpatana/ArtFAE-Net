@@ -142,11 +142,12 @@ def test_published_file_matches_the_pin():
             pytest.skip(f"the hub is not reachable: {type(e).__name__}")
     assert icon.file_sha256(path) == icon.CLOUD_INDEX["sha256"]
     idx = icon.load_index(path, clip=CLIP)
-    assert len(idx) == 117_712 and idx.embeddings.shape == (117_712, 768) and idx.fields == icon.FULL_FIELDS
+    assert len(idx) == 117_713 and idx.embeddings.shape == (117_713, 768) and idx.fields == icon.FULL_FIELDS
     rows = [idx.row(i) for i in (0, 58_000, 117_711)]
     assert all(r["url"].startswith("https://www.wikiart.org/en/") and r["title"] and r["artist"] for r in rows)
     sources = [idx.row(i)["source"] for i in range(len(idx))]
-    assert sources.count("artemis") == 80_031 and sources.count("wikiart") == 37_681
+    assert sources.count("artemis") == 80_031 and sources.count("wikiart") == 37_681 and sources.count("wikidata") == 1
+    assert icon.curated_qid(idx.row(117_712)) == "Q124151522"  # the curated Manievich Self-Portrait
     n = np.linalg.norm(idx.embeddings[:2000].astype(np.float32), axis=1)
     assert np.allclose(n, 1, atol=2e-3)  # L2-normalised
     ids = {e["artwork_id"] for e in EXAMPLES}

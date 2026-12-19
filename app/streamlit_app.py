@@ -548,7 +548,7 @@ def identify(data: bytes, r: dict, example) -> dict:
     if example is not None:
         return icon.known(example)
     # Once per image in this session: the page calls this twice per run and Streamlit reruns on every click, and
-    # each match scans the whole index (117,712 rows). Not kept while the index is still loading.
+    # each match scans the whole index (117,713 rows). Not kept while the index is still loading.
     memo = ss.setdefault("icon_ident", {})
     k = (sha, ICON_THRESHOLD, ICON_MARGIN)
     if k not in memo:
