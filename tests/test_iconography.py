@@ -1001,7 +1001,7 @@ def test_compose_level2_writes_one_cited_sentence_per_fact(lang):
         (t("icon_s_iconclass", v="73B57"), "wikidata", "https://www.wikidata.org/wiki/Q3201480"),
         (t("icon_s_location", v="Galleria Nazionale dell'Umbria"), "wikidata",  # no Chinese label: English
          "https://www.wikidata.org/wiki/Q3201480"),
-        (t("icon_s_iconclass_text", n="73B57", text=IC_73B57, zh=zh), "iconclass", "https://iconclass.org/en/73B57"),
+        (t("icon_s_iconclass_text", n="73B57", text=IC_73B57, zh=zh), "iconclass", "https://iconclass.org/73B57"),
         (t("icon_s_summary", v="Adoration of the Magi (Perugino, Perugia) is described here. Second sentence."),
          "wikipedia", wiki + "Adoration_of_the_Magi_%28Perugino%2C_Perugia%29"),
         (t("icon_s_artist_summary", v="Pietro Perugino is described here. Second sentence."), "wikipedia",
@@ -1115,13 +1115,13 @@ def test_examples_link_is_a_wikidata_image_grid_of_paintings_with_the_subject(la
 
 
 @pytest.mark.parametrize("notation, url", [
-    ("73B57", "https://iconclass.org/en/73B57"),
-    ("11H(JOHN THE BAPTIST)", "https://iconclass.org/en/11H%28JOHN%20THE%20BAPTIST%29"),
-    ("11HH(MARY MAGDALENE)", "https://iconclass.org/en/11HH%28MARY%20MAGDALENE%29"),
-    ("95A(PARIS)", "https://iconclass.org/en/95A%28PARIS%29"),
+    ("73B57", "https://iconclass.org/73B57"),
+    ("11H(JOHN THE BAPTIST)", "https://iconclass.org/11H%28JOHN%20THE%20BAPTIST%29"),
+    ("11HH(MARY MAGDALENE)", "https://iconclass.org/11HH%28MARY%20MAGDALENE%29"),
+    ("95A(PARIS)", "https://iconclass.org/95A%28PARIS%29"),
 ])
 def test_iconclass_url_is_the_canonical_definition_page(notation, url):
-    """The form iconclass.org redirects to (checked by replaying the page's own requests for all 46 notations)."""
+    """iconclass.org/<notation>, fully percent-encoded (it redirects to its /en/ page; checked 2026-12-19)."""
     assert icon.iconclass_url(notation) == url
 
 
@@ -1130,9 +1130,9 @@ def test_every_curated_iconclass_link_is_well_formed():
     for r in SUBJECTS.rows:
         u = icon.iconclass_url(r["notation"])
         parts = urlsplit(u)
-        assert (parts.scheme, parts.netloc) == ("https", "iconclass.org") and parts.path.startswith("/en/"), u
-        assert re.fullmatch(r"/en/[A-Za-z0-9%]+", parts.path), u  # spaces and brackets percent-encoded
-        assert not parts.query and not parts.fragment and unquote(parts.path[4:]) == r["notation"], u
+        assert (parts.scheme, parts.netloc) == ("https", "iconclass.org"), u
+        assert re.fullmatch(r"/[A-Za-z0-9%]+", parts.path), u  # spaces and brackets percent-encoded
+        assert not parts.query and not parts.fragment and unquote(parts.path[1:]) == r["notation"], u
 
 
 @pytest.mark.parametrize("notation, group", [("73B57", "bible"), ("11F4", "bible"), ("11H(JEROME)", "saint"),

@@ -30,6 +30,7 @@ CLOUD_DEFAULT_MODE = cloud_env.apply()  # Streamlit Cloud with this file as main
 import numpy as np  # noqa: E402
 import streamlit as st  # noqa: E402
 from PIL import Image  # noqa: E402
+from urllib.parse import urlsplit  # noqa: E402
 
 import core  # noqa: E402  (torch-free; puts the repository's src/ on sys.path)
 import i18n  # noqa: E402
@@ -366,14 +367,15 @@ def question_widgets(group: str, key: str) -> list:
     return out
 
 
-def plain_segments(segments) -> list:
-    """Level 2 sentences as plain text with their [n] references (the download)."""
+def plain_segments(segments, nums: dict) -> list:
+    """Level 2 sentences as plain text with their [n] references (the download): the numbers shown on the page
+    (number_sources), so they match the download's source list; a source left out cites nothing."""
     out = []
     for seg in segments:
         text = seg.text.strip()
         if getattr(seg, "label", None):
             text = f'{tr(f"icon_f_{seg.label}")}: {text}'
-        out.append(text + "".join(f"[{i + 1}]" for i in seg.cites))
+        out.append(text + "".join(f"[{nums[i]}]" for i in seg.cites if i in nums))
     return out
 
 
@@ -437,7 +439,7 @@ def summary_parts(example, ident, wd_genre: str = ""):
     return title, who, [t for t in tags if t], interp.summary_line(L, title, artist, year, style, genre)
 
 
-def interpretation_record(r, V, example, ident, data, summary, facts, docs, answers, text) -> interp.Record:
+def interpretation_record(r, V, example, ident, data, summary, facts, listed, answers, text) -> interp.Record:
     """Everything the download holds, in the page language. Kept in session state (this session only) so the tests
     can check it; never written to disk or logged."""
     line = summary[3] if summary else ""
@@ -479,7 +481,7 @@ def interpretation_record(r, V, example, ident, data, summary, facts, docs, answ
               (tr("icon_l1_attrs"), i18n.description(L, r["description"])
                + (f"（{attrs}）" if L == "zh" else f" ({attrs})")),
               (tr("icon_l1_expr"), join_list(f"{emo(EMOS[i])} {r['probs'][i] * 100:.1f}%" for i in order))]
-    sources = [(d.title, d.url) for d in docs]
+    sources = list(listed)  # [(title, url)]: Level 2's numbered list, in its order
     url = wikiart_page(example, ident)
     if url and url not in {u for _, u in sources}:
         sources.append((tr("icon_source"), url))
@@ -1357,14 +1359,17 @@ def badge_kind(example, ident) -> str:
     return "ai_checked" if (ident.get("artwork") or {}).get("qid") else "ai_unverified"
 
 
-def cite_numbers(*segment_lists) -> dict:
-    """Document index -> the number shown, 1, 2, … in order of first citation (only cited documents get one)."""
-    nums: dict = {}
-    for segs in segment_lists:
-        for sg in segs:
-            for i in sg.cites:
-                nums.setdefault(i, len(nums) + 1)
-    return nums
+def page_source(example, ident) -> "icon.Source | None":
+    """The work's own page as a source, always listed: its WikiArt page, or the page the viewer linked."""
+    link = ident.get("via") == "link"
+    url = wikiart_page(example, ident) or ((ident.get("artwork") or {}).get("found_url") if link else "")
+    if not url:
+        return None
+    host = (urlsplit(url).hostname or "").removeprefix("www.")
+    kind = next((k for k, h in (("wikiart", "wikiart.org"), ("wikipedia", "wikipedia.org"), ("wikidata", "wikidata.org"))
+                 if host == h or host.endswith("." + h)), "web")
+    title = tr("icon_link_source", site=ident["artwork"].get("found_site") or "") if link else tr("icon_source")
+    return icon.Source(kind, title, url, "")
 
 
 def plain_html(segments, docs, nums) -> tuple[str, bool]:
@@ -1481,7 +1486,9 @@ def iconology(r, V, example, key, data=None, img=None):
                 blocks, docs = icon.compose_level2(works, L, icon_subjects())
                 segs2 = blocks[0].segments[:5]
                 notations = icon.block_notations([w for _, w, _ in works])
-        nums = cite_numbers(segs2, segs3)
+        docs, nums, dead = (icon.number_sources(docs, [segs2, segs3], page_source(example, ident), icon.check_links)
+                            if known else (docs, {}, 0))
+        listed = [(docs[i].title, docs[i].url) for i, _ in sorted(nums.items(), key=lambda x: x[1])]
 
         # ---- Level 2: the card, then 3-5 plain sentences and their sources (or, not identified, one sentence)
         summary = summary_parts(example, ident, recorded_genre(works))
@@ -1500,16 +1507,17 @@ def iconology(r, V, example, key, data=None, img=None):
                 body += ui.caption(tr("icon_ai_l2_by"))
             if seen:
                 body += ui.caption(tr("icon_seen_note"))
-            items = [(n, docs[i].title, docs[i].url) for i, n in sorted(nums.items(), key=lambda x: x[1])]
-            page = wikiart_page(example, ident) or (ident["artwork"].get("found_url") if ident.get("via") == "link"
-                                                    else "")
-            if page and page not in {u for _, _, u in items}:  # the work's WikiArt page, last
-                items.append((len(items) + 1, tr("icon_link_source", site=ident["artwork"].get("found_site") or "")
-                              if ident.get("via") == "link" else tr("icon_source"), page))
+            items = [(n, t, u) for n, (t, u) in enumerate(listed, 1)]
             l2 += body + ui.source_list(tr("icon_sources_h"), items)
+            if dead:
+                l2 += ui.caption(tr("icon_links_dropped", n=dead))
         elif guess:
+            pairs = artist_sources(guess)
+            live = icon.check_links([u for _, u in pairs])
+            shown = [(t, u) for t, u in pairs if live.get(u, False)]
             l2 += (f'<p class="af-plain">{ui.esc(tr("icon_artist_line", n=guess["n"], of=guess["of"], artist=guess["artist"], min=f"{icon.ARTIST_MIN:.2f}"))}</p>'
-                   + ui.source_list(tr("icon_sources_h"), [(i + 1, t, u) for i, (t, u) in enumerate(artist_sources(guess))])
+                   + ui.source_list(tr("icon_sources_h"), [(i + 1, t, u) for i, (t, u) in enumerate(shown)])
+                   + (ui.caption(tr("icon_links_dropped", n=len(pairs) - len(shown))) if len(shown) < len(pairs) else "")
                    + f'<p class="af-caption">{ui.esc(tr("icon_nr_tip"))}</p>' + possible_subjects_line(subs))
         else:
             l2 += (f'<p class="af-plain">{ui.esc(tr("icon_nr_line"))}</p>'
@@ -1556,8 +1564,7 @@ def iconology(r, V, example, key, data=None, img=None):
                 st.markdown("".join(h for h in how if h), unsafe_allow_html=True)
 
         # ---- Level 3: one short draft paragraph (AI), then the viewer's own text; guided questions collapsed
-        facts = [(tr("icon_l2_h"), plain_segments(segs2))] if segs2 else []
-        cited = [docs[i] for i, _ in sorted(nums.items(), key=lambda x: x[1])]
+        facts = [(tr("icon_l2_h"), plain_segments(segs2, nums))] if segs2 else []
         with st.container(key="icon_l3"):
             l3 = ""
             if segs3:
@@ -1568,7 +1575,7 @@ def iconology(r, V, example, key, data=None, img=None):
             st.markdown(f'<span class="af-private">{ui.esc(tr("icon_l3_private"))}</span>', unsafe_allow_html=True)
             with st.expander(tr("icon_q_more"), expanded=False):
                 answers = question_widgets(group, key)
-            rec = interpretation_record(r, V, example, ident, data, summary, facts, cited, answers,
+            rec = interpretation_record(r, V, example, ident, data, summary, facts, listed, answers,
                                         ss.get(f"icon_note_{key}", ""))
             download_interpretation(rec, group, example, data, key)
 

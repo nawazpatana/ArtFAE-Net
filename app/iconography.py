@@ -127,11 +127,11 @@ def examples_url(qid: str, lang: str = "en") -> str:
 
 
 def iconclass_url(notation: str) -> str:
-    """The notation's definition page, in the form iconclass.org itself redirects to: /en/ plus the notation fully
-    percent-encoded, brackets and spaces included (11H(JOHN THE BAPTIST) -> /en/11H%28JOHN%20THE%20BAPTIST%29).
-    Checked 2026-12-08 for all 46 curated notations: each page loads its own definition; sample images on it are shown
-    to logged-in Iconclass users only."""
-    return f"{ICONCLASS_URL}en/{quote(notation, safe='')}"
+    """The notation's definition page: iconclass.org/ plus the notation fully percent-encoded, brackets and spaces
+    included (71A311 -> https://iconclass.org/71A311; 11H(JOHN THE BAPTIST) -> /11H%28JOHN%20THE%20BAPTIST%29).
+    iconclass.org redirects it to its /en/ page (200; checked 2026-12-19). Note that iconclass.org answers 200 for any
+    notation, so only notations whose definition its JSON returned are ever linked."""
+    return f"{ICONCLASS_URL}{quote(notation, safe='')}"
 MAX_ICONCLASS = 5      # Iconclass notations looked up per artwork
 PROVIDERS = ("anthropic", "template")
 CLAUDE_MODEL = "claude-haiku-5-5"  # the one place to change the model (Anthropic model ID, no date suffix)
@@ -863,6 +863,107 @@ def cached_sources(art: dict, get=None) -> Sources:
             while len(_SOURCES) > SOURCE_CACHE_MAX:
                 _SOURCES.popitem(last=False)
     return s
+
+
+# ---------------------------------------------------------------- Level 2's source list: order, numbers, live links
+# The order the sources are listed in (and numbered by), whatever order the text cites them in.
+SOURCE_ORDER = ("wikiart", "wikipedia_artwork", "wikidata", "museum", "iconclass", "wikipedia_artist", "other")
+LINK_TIMEOUT = 4.0          # seconds per link check (HEAD, then GET when HEAD is refused)
+LINK_TTL_OK = 6 * 3600      # a working link is not checked again for this long (this process)
+LINK_TTL_BAD = 10 * 60      # a failed one is retried after this long (a site may be briefly down)
+LINK_WORKERS = 8
+_LINKS: dict = {}           # url -> (ok, expires at, monotonic clock)
+_LINKS_LOCK = threading.Lock()
+
+
+def source_group(src: Source) -> str:
+    """Which SOURCE_ORDER group a source belongs to. A WikiArt entry that is only the artist's page (the artwork's own
+    page is not known) is "other"; Wikipedia articles are told apart by their title ("Wikipedia (artist): ...")."""
+    kind, title = src.kind, src.title or ""
+    if kind == "wikiart":
+        return "other" if "(artist page" in title else "wikiart"
+    if kind == "wikipedia":
+        return "wikipedia_artist" if title.startswith("Wikipedia (artist)") else "wikipedia_artwork"
+    return kind if kind in SOURCE_ORDER else "other"
+
+
+def number_sources(docs: list, segment_lists, extra: Source | None = None, check=None) -> tuple[list, dict, int]:
+    """Level 2's numbered source list. docs: the documents the segments cite by index; segment_lists: the texts
+    shown (Level 2, Level 3); extra: the work's own page when it is not among docs (its WikiArt page, or the viewer's
+    link), always listed; check(urls) -> {url: reachable} (check_links). Only cited documents are listed, plus the
+    WikiArt artwork page (always); any whose link does not work is left out (its sentences then cite nothing). They
+    are numbered 1, 2, ... in SOURCE_ORDER, cited ones in order of first citation within a group.
+    -> (docs, with extra appended when added; {doc index: number}; how many were left out for a dead link)."""
+    docs = list(docs)
+    first: dict = {}
+    for segs in segment_lists:
+        for sg in segs or ():
+            for i in sg.cites:
+                if 0 <= i < len(docs):
+                    first.setdefault(i, len(first))
+    always = [i for i, d in enumerate(docs) if source_group(d) == "wikiart"][:1]
+    if extra is not None and extra.url and _same_page(extra.url) not in {_same_page(d.url) for d in docs if d.url}:
+        docs.append(extra)
+        always.append(len(docs) - 1)
+    for i in always:
+        first.setdefault(i, len(first))
+    urls = list(dict.fromkeys(docs[i].url for i in first if docs[i].url))
+    ok = check(urls) if (check and urls) else {u: True for u in urls}
+    dead = [i for i in first if docs[i].url and not ok.get(docs[i].url, False)]
+    for i in dead:
+        del first[i]
+    order = sorted(first, key=lambda i: (SOURCE_ORDER.index(source_group(docs[i])), first[i]))
+    return docs, {i: n for n, i in enumerate(order, 1)}, len(dead)
+
+
+def link_status(url: str) -> tuple[int, bool]:
+    """(HTTP status after redirects, whether the site answered with a bot challenge). HEAD first; a site that refuses
+    HEAD (405, 403, 501, ...; iconclass.org does) gets a GET whose body is not read. 0 for a network error."""
+    import requests
+    headers = {"User-Agent": USER_AGENT}
+    try:
+        r = requests.head(url, allow_redirects=True, timeout=LINK_TIMEOUT, headers=headers)
+        if r.status_code not in (200, 404, 410):
+            with requests.get(url, allow_redirects=True, timeout=LINK_TIMEOUT, headers=headers, stream=True) as g:
+                r = g
+        challenged = r.status_code in (403, 429) and any(
+            r.headers.get(h, "").lower() == "challenge" for h in ("x-vercel-mitigated", "cf-mitigated"))
+        return r.status_code, challenged
+    except Exception:  # noqa: BLE001  (timeout, DNS, TLS, refused)
+        return 0, False
+
+
+def link_ok(url: str, now=time.monotonic) -> bool:
+    """A link is shown only if it answers 200 (after redirects). Exception: a bot challenge (the Met's collection
+    pages answer every server with 429 + "x-vercel-mitigated: challenge", but open in a viewer's browser) cannot be
+    checked from here, so the link is kept. Cached: LINK_TTL_OK when it works, LINK_TTL_BAD when it does not."""
+    if not re.match(r"https?://", url or ""):
+        return False
+    t = now()
+    with _LINKS_LOCK:
+        hit = _LINKS.get(url)
+        if hit and hit[1] > t:
+            return hit[0]
+    status, challenged = link_status(url)
+    ok = status == 200 or challenged
+    with _LINKS_LOCK:
+        _LINKS[url] = (ok, t + (LINK_TTL_OK if ok else LINK_TTL_BAD))
+    return ok
+
+
+def check_links(urls) -> dict:
+    """{url: shown} for these links, checked in parallel (link_ok). ICON_LINK_CHECK=off (the test suite) shows all."""
+    urls = list(dict.fromkeys(u for u in urls if u))
+    if os.environ.get("ICON_LINK_CHECK", "on").strip().lower() == "off" or not urls:
+        return {u: True for u in urls}
+    from concurrent.futures import ThreadPoolExecutor
+    with timed("link_check", n=len(urls)), ThreadPoolExecutor(min(LINK_WORKERS, len(urls))) as pool:
+        return dict(zip(urls, pool.map(link_ok, urls)))
+
+
+def clear_link_cache() -> None:
+    with _LINKS_LOCK:
+        _LINKS.clear()
 
 
 def clear_source_cache() -> None:

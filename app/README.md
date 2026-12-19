@@ -563,6 +563,24 @@ work; otherwise the image stays "not identified" and that work stays in the simi
 1.10.0). The identification prompt also says that a title naming a person is not evidence of who is shown or who made
 it.
 
+**Level 2's source list (1.15.0).** The list under Level 2 holds only the sources the text (Level 2, or the AI's
+Level 3) cites, plus the work's WikiArt page, which is always listed. It is in a fixed order: the WikiArt artwork page,
+Wikipedia on the artwork, Wikidata, the museum, Iconclass, Wikipedia on the artist (then anything else, e.g. a page a
+reverse image search found); cited sources keep their first-citation order within a group. The [n] numbers in the
+text, the list and the download are renumbered to match (`icon.number_sources`); before, they followed the order of
+first citation and the WikiArt page came last, uncited. Every link is checked before it is shown
+(`icon.check_links`: HEAD, then GET when a site refuses HEAD, as iconclass.org does; redirects followed;
+4 s timeout; in parallel; cached in memory for 6 h when it works, 10 min when it does not). A link that does not
+answer 200 is left out, its sentences then cite nothing (grey), and the list says "{n} source link(s) did not open
+just now and are not listed." (zh-TW 「有 {n} 個來源連結目前無法開啟，因此未列出。」). Exception: the Met's collection
+pages answer every server with 429 and a bot challenge (`x-vercel-mitigated: challenge`) although they open in a
+browser, so a challenge cannot be checked from the server and the link is kept. The artist-guess list is checked the
+same way. Iconclass links are `https://iconclass.org/<notation>` (e.g. https://iconclass.org/71A311, which
+redirects to its /en/ page); iconclass.org answers 200 for any notation, so only notations its JSON defined are
+linked. `ICON_LINK_CHECK=off` turns the check off (the test suite does). The download's sentences also used the
+documents' positions as [n] before 1.15.0, which could disagree with its own source list; they now use the page's
+numbers.
+
 **"Know the artwork?" link (1.10.0).** For an upload the index did not confirm, a field under Level 2 takes a link to
 the artwork's own page on wikiart.org, wikipedia.org or wikidata.org (any language subdomain); anything else, a user
 name or password in the link, or another port is refused without a request (`icon.link_kind`). The request URLs are

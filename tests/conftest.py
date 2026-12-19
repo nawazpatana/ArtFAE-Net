@@ -13,6 +13,9 @@ os.environ["ICON_INDEX"] = "off"
 # in .streamlit/secrets.toml. The tests about it set ICON_LLM_ENABLED on, give a test key (AppTest.secrets) and fake
 # the client; the guard below fails any test that would build a real Anthropic client (a real, billed request).
 os.environ["ICON_LLM_ENABLED"] = "off"
+# Level 2's links are checked before they are shown (HEAD/GET to WikiArt, Wikipedia, Wikidata, museums, Iconclass):
+# off here, so every link counts as working; the tests about the check turn it on and fake link_status.
+os.environ["ICON_LINK_CHECK"] = "off"
 
 import sys  # noqa: E402
 
@@ -27,6 +30,7 @@ def _no_real_anthropic_client(monkeypatch):
             raise AssertionError("a test tried to build a real Anthropic client")
         monkeypatch.setattr(icon, "_client", refuse)
     if icon is not None:  # no module sees another's cached answers or source lookups (memory caches, per process)
-        for name in ("clear_answer_cache", "clear_ident_cache", "clear_web_cache", "clear_source_cache"):
+        for name in ("clear_answer_cache", "clear_ident_cache", "clear_web_cache", "clear_source_cache",
+                     "clear_link_cache"):
             if hasattr(icon, name):
                 getattr(icon, name)()

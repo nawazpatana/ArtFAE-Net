@@ -30,7 +30,7 @@ cp src/artfae_balance/{__init__.py,model.py,heads.py,extract_features.py,paths.p
 cp src/artfae/__init__.py "$STAGE/src/artfae/"
 cp src/artfae/features/{__init__.py,aesthetic.py} "$STAGE/src/artfae/features/"
 cp src/artfae/models/{__init__.py,network.py} "$STAGE/src/artfae/models/"
-cp tests/{conftest.py,test_inference.py,test_wording.py,test_feedback2.py,test_iconography.py,test_ai_identification.py,test_reverse_search.py,test_level23_layout.py,test_viewers_optin.py,test_viewer_link.py,test_extended_index.py,test_artist_guess.py,test_add_wikiart_artists.py,test_extra_works.py,test_index_runtime.py,test_cloud_env.py,test_interpretation.py} "$STAGE/tests/"
+cp tests/{conftest.py,test_inference.py,test_wording.py,test_feedback2.py,test_iconography.py,test_ai_identification.py,test_reverse_search.py,test_level23_layout.py,test_viewers_optin.py,test_viewer_link.py,test_extended_index.py,test_artist_guess.py,test_add_wikiart_artists.py,test_extra_works.py,test_source_list.py,test_index_runtime.py,test_cloud_env.py,test_interpretation.py} "$STAGE/tests/"
 find "$STAGE" -name __pycache__ -prune -exec rm -rf {} +
 find "$STAGE" -name secrets.toml -delete  # API keys never go into the bundle: last, after every copy
 if [ -n "$(find "$STAGE" -name secrets.toml)" ]; then echo "package.sh: secrets.toml in the bundle" >&2; exit 1; fi
