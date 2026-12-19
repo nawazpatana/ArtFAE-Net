@@ -255,6 +255,49 @@ def viewer_link(url: str):
     return memo[url]
 
 
+def probable_state(example, ident, aiid) -> tuple:
+    """(the "Probably" work or None, the model's confidence when it picked that work or "", the work it rejected or
+    None). icon.probable() for an upload nothing identified; with the AI opt-in it stands only if the model picked
+    that candidate (a "high" pick identifies it instead, via "candidate"); if the model picked another or none, the
+    upload stays "Not identified". A failed AI request is no answer: the suggestion is shown as without the AI."""
+    if example is not None or ident.get("recognised"):
+        return None, "", None
+    cand = icon.probable(ident)
+    if cand is None:
+        return None, "", None
+    if aiid is None or aiid.error:
+        return cand, "", None
+    if aiid.pointed and aiid.pointed.get("artwork_id") == cand["artwork_id"]:
+        return cand, aiid.confidence or "low", None
+    return None, "", cand
+
+
+def probable_sources(prob: dict) -> tuple:
+    """The "Probably" work's sources, all listed (no text cites them), in the usual order, dead links left out.
+    Titles and artists only are looked up (as for any index work); never the image."""
+    src = icon_sources(prob) if ICON_SOURCES else icon.Sources()
+    docs = [d for d in src.items if d.kind != "level1"]
+    every = [icon.Segment("", list(range(len(docs))))]
+    page = wikiart_page(None, {"recognised": True, "artwork": prob})  # its WikiArt page, always listed
+    extra = icon.Source("wikiart", tr("icon_source"), page, "") if page else None
+    return icon.number_sources(docs, [every], extra, icon.check_links)
+
+
+def probable_how(prob, conf: str, rejected) -> str:
+    """"How this was found" for the "Probably" step: why it is suggested (and the model's agreement), or why not."""
+    t, mn, g = f"{ICON_THRESHOLD:.2f}", f"{icon.PROBABLE_MIN:.2f}", f"{icon.PROBABLE_GAP:.2f}"
+    w = prob or rejected
+    if not w:
+        return ""
+    who = ui.caption_text(w.get("artist") or "", w.get("title") or tr("untitled"), w.get("year") or "")
+    if rejected:
+        return ui.caption(tr("icon_probable_rejected", who=who, score=f"{w['score']:.3f}", model=ICON_PROVIDER.model))
+    out = ui.caption(tr("icon_probable_how", who=who, score=f"{w['score']:.3f}", gap=f"{w['gap']:.3f}", t=t, min=mn, g=g))
+    if conf:
+        out += ui.caption(tr("icon_probable_ai", model=ICON_PROVIDER.model, conf=tr("icon_conf_" + conf)))
+    return out
+
+
 def link_index_score(r: dict, art: dict) -> float | None:
     """A viewer's link named a work that is in the index: the upload's similarity to that very work, else None."""
     index = icon_index(APP_MODE)
@@ -493,8 +536,14 @@ def interpretation_record(r, V, example, ident, data, summary, facts, listed, an
                 line_id = tr("icon_match_exact", who=who)
             art.append((tr("dl_ident"), line_id))
         else:
-            g = artist_guess_of(example, ident)
-            art.append((tr("dl_ident"), tr("icon_artist_guess", artist=g["artist"]) if g else tr("icon_not_recognised")))
+            prob = ident.get("probable")  # set by the Level 2 code (probable_state)
+            g = None if prob else artist_guess_of(example, ident)
+            if prob:
+                who = ui.caption_text(prob.get("artist") or "", prob.get("title") or tr("untitled"), prob.get("year") or "")
+                line_p = tr("icon_probable_dl", who=who, score=f"{prob['score']:.3f}")
+            else:
+                line_p = tr("icon_artist_guess", artist=g["artist"]) if g else tr("icon_not_recognised")
+            art.append((tr("dl_ident"), line_p))
         if data is not None:
             art.append((tr("dl_sha"), hashlib.sha256(data).hexdigest()))
     a = dict(zip(inf.NAMES, r["attrs"]))
@@ -1498,6 +1547,9 @@ def iconology(r, V, example, key, data=None, img=None):
         ident = ai_identified(ident, aiid)  # the model may have identified a work the index did not confirm
         known = bool(example) or ident["recognised"]
         analysis = ai[0] if ai else None
+        prob, prob_ai, rejected = probable_state(example, ident, aiid)
+        if prob:
+            ident = {**ident, "probable": prob}
         segs2, segs3, docs, failed = [], [], [], []
         if ai and known:  # Claude's text, cited; if the request failed, the sources it was given, 5 sentences
             srcs = icon.Sources([d for d in ai[1] if d.kind != "level1"])
@@ -1521,9 +1573,14 @@ def iconology(r, V, example, key, data=None, img=None):
         # ---- Level 2: the card, then 3-5 plain sentences and their sources (or, not identified, one sentence)
         summary = summary_parts(example, ident, recorded_genre(works))
         badge = badge_kind(example, ident)
-        guess = artist_guess_of(example, ident)
+        guess = None if prob else artist_guess_of(example, ident)
         if summary:
             card = ui.status_card(summary[0], summary[1], badge_label(example, ident, badge), badge)
+        elif prob:  # not identified, but the closest work is close and clearly ahead: a suggestion, not a match
+            card = ui.status_card(prob.get("title") or tr("untitled"),
+                                  " · ".join(x for x in (prob.get("artist") or "", i18n.date(L, str(prob["year"]))
+                                                         if prob.get("year") else "") if x),
+                                  tr("icon_badge_probable"), "probable")
         elif guess:  # not identified, but most of the closest works are by one artist: a guess, not a match
             card = ui.status_card(tr("icon_artist_guess", artist=guess["artist"]), "", tr("icon_badge_artist"), "artist")
         else:
@@ -1544,6 +1601,15 @@ def iconology(r, V, example, key, data=None, img=None):
             l2 += body + ui.source_list(tr("icon_sources_h"), items)
             if dead:
                 l2 += ui.caption(tr("icon_links_dropped", n=dead))
+        elif prob:  # the work's sources, but no text about it (nothing is verified)
+            who = ui.caption_text(prob.get("artist") or "", prob.get("title") or tr("untitled"), prob.get("year") or "")
+            l2 += f'<p class="af-plain">{ui.esc(tr("icon_probable_line", who=who, score=f"{prob['score']:.3f}", gap=f"{prob['gap']:.3f}"))}</p>'
+            pdocs, pnums, pdead = probable_sources(prob)
+            listed = [(pdocs[i].title, pdocs[i].url) for i, _ in sorted(pnums.items(), key=lambda x: x[1])]
+            l2 += ui.source_list(tr("icon_sources_h"), [(n, t, u) for n, (t, u) in enumerate(listed, 1)])
+            if pdead:
+                l2 += ui.caption(tr("icon_links_dropped", n=pdead))
+            l2 += f'<p class="af-caption">{ui.esc(tr("icon_nr_tip"))}</p>'
         elif guess:
             pairs = artist_sources(guess)
             live = icon.check_links([u for _, u in pairs])
@@ -1571,6 +1637,7 @@ def iconology(r, V, example, key, data=None, img=None):
             how.append(f'<p style="margin:.1rem 0">{ui.esc(tr("icon_how_example"))}</p>')
         else:
             how.append(identification_html(ident, example, wikidata_down="Wikidata" in failed))
+            how.append(probable_how(prob, prob_ai, rejected))
             if aiid is not None and aiid.title_guess:  # a name repeated from a similar work's title: not used
                 how.append(ui.caption(tr("icon_ai_id_title_guess", model=ICON_PROVIDER.model)))
             elif aiid is not None and not aiid.art and not aiid.error:  # the model could not identify it either

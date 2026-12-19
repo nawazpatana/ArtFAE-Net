@@ -614,6 +614,31 @@ similarity being the upload's own to that work. An upload the index does not ide
 server log: `identification: not identified (threshold) best=0.874 gap=0.031 top=<artwork ID>=0.874 …` (the 3 most
 similar works; no image or file name), so a miss can be reproduced later.
 
+**"Probably: <title> (not verified)" (1.18.0).** An upload the index does not confirm (below 0.95) whose most similar
+work is at least `PROBABLE_MIN` = 0.88 similar and at least `PROBABLE_GAP` = 0.05 ahead of the next *different* work
+(`icon.probable`) is shown as a suggestion. The card shows the work's title, artist and date with the badge "Probably
+(not verified)" (zh-TW 「可能是（未經核實）」). Level 2 has one sentence giving the similarity and the gap, then that
+work's sources: all of them, in the usual order, link-checked, with its WikiArt page. No AI text is written about it,
+and the download record says "Probably … (not verified; similarity 0.910)". With the AI opt-in, the identification
+request runs as for any candidate:
+- the model picks that work below "high": the suggestion stays, and "How this was found" adds the model's agreement;
+- "high": the work is identified as before, and the AI analysis runs;
+- the model picks another work or none: the upload is "Not identified", and "How this was found" says the model
+  rejected the suggestion;
+- the request fails: the suggestion is shown as it is without the AI.
+
+*False positives, measured 2026-12-19.* The sample was 600 paintings with an image on Wikidata and no WikiArt ID
+(P6002), 200 each from the Nationalmuseum, the SMK and the Rijksmuseum (random seed 1). They were fetched from Commons
+at 800 px; 503 decoded, and the other 97 were rate-limit pages. Each was scored as the app does (local index, 117,713
+works). The rule (≥0.88, gap ≥0.05, below 0.95) fired on 15 of the 503 (3.0%). Wikidata's missing WikiArt ID does not
+mean WikiArt lacks the work, though: when checked side by side, 12 of the 15 fires were the same painting as the
+index's top-1, and 7 more paintings were confirmed outright (≥0.95, all correct). The 3 wrong suggestions were Roslin's
+*Flora*, which matched Vigée Le Brun's *Flora*, and two Dahl landscapes (*Winter Landscape near Vordingborg*, *Eruption
+of Vesuvius*), which matched other versions of the same compositions by Dahl. That is 3 of about 484 paintings truly
+not in the index (0.6%), under the 3% limit, so the thresholds were kept. Stricter settings, counting all fires among
+the 503: 0.90/0.05 → 13, 0.92/0.05 → 8, 0.88/0.10 → 3. In the earlier synthetic photo-copy test (600 index works,
+mild degradation), the rule fired on 270 of the 471 copies that 0.95 missed, and was right on 267.
+
 **Reverse image search (optional, Google Cloud Vision; off).** Not used: no extra paid services (decided
 2026-12-18). The code stays and does nothing unless a key is configured; no key is configured. With `GOOGLE_VISION_API_KEY` set (`st.secrets` first, then
 the environment), an image the index did not confirm is first sent, after the same opt-in, to Cloud Vision's

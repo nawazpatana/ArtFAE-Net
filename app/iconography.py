@@ -141,6 +141,10 @@ THINKING = {"type": "disabled"}  # no thinking tokens, so all MAX_OUTPUT_TOKENS 
 IMAGE_MAX_PX = 1024        # the image sent is downscaled to fit this square (fewer image tokens)
 MAX_RETRIES = 1            # the SDK's own retries (429, 5xx, 529 overloaded, connection), with backoff
 CANDIDATE_MIN = 0.80       # no confirmed match: index works at least this similar are candidates for the AI model
+# no confirmed match, but the most similar work is close and clearly ahead of the next different one: shown as
+# "Probably: <title> (not verified)" (probable()); with the AI opt-in only if the model picks it too
+PROBABLE_MIN = 0.88
+PROBABLE_GAP = 0.05
 ARTIST_TOP = 5             # no confirmed match: if ARTIST_SHARED of the ARTIST_TOP most similar distinct works (each >=
 ARTIST_SHARED = 4          # ARTIST_MIN) are by one artist, the page says "Probably by <artist> (not verified)"
 ARTIST_MIN = 0.85
@@ -1729,6 +1733,18 @@ class AiIdent:
     error: str | None = None              # as Analysis.error
     detail: str = ""
     title_guess: bool = False             # the model's answer only repeated a similar work's title: not used
+    pointed: dict | None = None           # the candidate the model picked, whatever its confidence (probable())
+
+
+def probable(ident: dict, min_score: float = PROBABLE_MIN, min_gap: float = PROBABLE_GAP) -> dict | None:
+    """The index's most similar work for an image it did not confirm, when it is at least min_score similar and at
+    least min_gap ahead of the next different work (match()'s gap); else None. A suggestion, never verified."""
+    if not ident or ident.get("recognised") or ident.get("score") is None or ident.get("gap") is None:
+        return None
+    near = ident.get("neighbours") or []
+    if not near or ident["score"] < min_score or ident["gap"] < min_gap:
+        return None
+    return {**near[0], "score": ident["score"], "gap": ident["gap"]}
 
 
 def candidates(ident: dict) -> list:
@@ -1773,12 +1789,14 @@ def _parse_ident(text: str, cands: list) -> AiIdent:
         return AiIdent()
     conf = d.get("confidence") if d.get("confidence") in ("high", "medium", "low") else "low"
     out = AiIdent(confidence=conf, reasoning=str(d.get("reasoning") or "").strip())
-    if conf != "high":  # a probable or guessed identification is not used
-        return out
     try:
         k = int(d.get("candidate") or 0)
     except (TypeError, ValueError):
         k = 0
+    if 1 <= k <= len(cands):
+        out.pointed = dict(cands[k - 1])
+    if conf != "high":  # a probable or guessed identification is not used (except to confirm probable())
+        return out
     if 1 <= k <= len(cands):
         c = dict(cands[k - 1])
         if c.get("found_url"):  # a reverse-image-search page, confirmed by the model
