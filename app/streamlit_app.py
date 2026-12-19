@@ -255,6 +255,16 @@ def viewer_link(url: str):
     return memo[url]
 
 
+def suggest_extra_work(art: dict) -> None:
+    """A work the viewer's link identified, to the server log as SUGGESTED_EXTRA_WORK (icon.log_suggested_work; once
+    per link per process): a candidate for scripts/extra_works.csv. Its Wikidata item from the link, else from the
+    sources lookup (cached: Level 2 uses the same answer); its image from Wikidata. No lookup when sources are off."""
+    qid = art.get("link_qid") or art.get("qid")
+    if not qid and ICON_SOURCES:
+        qid = icon_sources(art).qid
+    icon.log_suggested_work(art, qid, icon.http_get if ICON_SOURCES else None)
+
+
 def artist_guess_of(example, ident) -> dict | None:
     """The artist guess (icon.artist_guess) for an upload that nothing identified, else None."""
     if example or ident.get("recognised"):
@@ -1442,6 +1452,7 @@ def iconology(r, V, example, key, data=None, img=None):
         if link_res is not None and link_res.art:
             ident = {**ident, "recognised": True, "artwork": link_res.art, "via": "link",
                      "index_score": ident.get("score"), "score": None, "verified": True}
+            suggest_extra_work(link_res.art)
         # possible subjects: uploads only, CLIP zero-shot on this server (no network)
         subs = icon.possible_subjects(icon_subjects(), r.get("embedding")) if example is None else []
         notations: list = []

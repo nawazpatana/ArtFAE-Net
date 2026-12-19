@@ -2161,6 +2161,66 @@ def _from_wikidata(qid: str, get) -> dict | None:
             "link_artist_qid": creators[0]}
 
 
+# ---------------------------------------------------------------- suggested works (the viewer's links -> the curated list)
+SUGGEST_TAG = "SUGGESTED_EXTRA_WORK"
+SUGGEST = logging.getLogger("artfae.suggest")  # one INFO line per work a viewer's link identified (server log only)
+SUGGEST_MAX = 2000  # links remembered as already logged (this process)
+_SUGGESTED: OrderedDict = OrderedDict()
+_SUGGESTED_LOCK = threading.Lock()
+
+
+def commons_page(file_name: str) -> str:
+    """A Wikimedia Commons file name (Wikidata's P18 value) -> its file page URL (add_extra_works.py reads it)."""
+    return "https://commons.wikimedia.org/wiki/File:" + quote(file_name.strip().replace(" ", "_"), safe="(),'!-._~")
+
+
+def suggested_work(art: dict, qid: str | None, get=None) -> dict:
+    """The work a viewer's link identified, as a row for scripts/extra_works.csv: {link, wikidata_id, artist, title,
+    date, image_url, in_index}. image_url: the Commons file page of the item's image (P18), when get is given and
+    Wikidata records one; date: the link's year, else the item's inception (P571); in_index: the index row's
+    artwork ID when the work is already in the index."""
+    year = str(art.get("year") or "")
+    row = {"link": art.get("found_url") or "", "wikidata_id": qid if qid and _QID.fullmatch(qid) else "",
+           "artist": art.get("artist") or "", "title": art.get("title") or "",
+           "date": year if re.fullmatch(r"\d{3,4}", year) else "", "image_url": "", "in_index": art.get("artwork_id") or ""}
+    if row["wikidata_id"] and get is not None:
+        ent = _entity(row["wikidata_id"], get)
+        files = [((c.get("mainsnak") or {}).get("datavalue") or {}).get("value")
+                 for c in (ent.get("claims") or {}).get("P18") or []]
+        files = [f for f in files if isinstance(f, str) and f.strip()]
+        row["image_url"] = commons_page(files[0]) if files else ""
+        row["date"] = row["date"] or _claim_year(ent)
+    return row
+
+
+def log_suggested_work(art: dict, qid: str | None = None, get=None) -> dict | None:
+    """Write the work a viewer's "Know the artwork?" link identified to the server log, once per link per process:
+    "SUGGESTED_EXTRA_WORK {json}" (suggested_work; one line, ASCII). Only the public artwork page and what the
+    sources record about the work; nothing about the viewer or the upload. scripts/import_suggested_works.py reads
+    these lines into scripts/extra_works.csv. -> the row logged, or None (not a link, or logged already)."""
+    link = art.get("found_url") or ""
+    if art.get("identified_by") != "link" or not link:
+        return None
+    with _SUGGESTED_LOCK:
+        if link in _SUGGESTED:
+            return None
+        _SUGGESTED[link] = True
+        while len(_SUGGESTED) > SUGGEST_MAX:
+            _SUGGESTED.popitem(last=False)
+    try:
+        row = suggested_work(art, qid, get)
+    except Exception as e:  # noqa: BLE001  Wikidata unreachable: the row without its image
+        LOG.warning("suggested work: Wikidata image lookup failed (%s)", type(e).__name__)
+        row = suggested_work(art, qid, None)
+    SUGGEST.info("%s %s", SUGGEST_TAG, json.dumps(row, ensure_ascii=True, sort_keys=True))
+    return row
+
+
+def clear_suggested() -> None:
+    with _SUGGESTED_LOCK:
+        _SUGGESTED.clear()
+
+
 def resolve_link(url: str, index: "Index | None" = None, get=None, get_text=None) -> LinkResult:
     """The viewer's link -> the artwork it names: WikiArt (title, artist and date from the page title; the index row
     when the work is in the index), Wikipedia (the article's Wikidata item, and its summary as text) or Wikidata (the

@@ -31,6 +31,6 @@ def _no_real_anthropic_client(monkeypatch):
         monkeypatch.setattr(icon, "_client", refuse)
     if icon is not None:  # no module sees another's cached answers or source lookups (memory caches, per process)
         for name in ("clear_answer_cache", "clear_ident_cache", "clear_web_cache", "clear_source_cache",
-                     "clear_link_cache"):
+                     "clear_link_cache", "clear_suggested"):
             if hasattr(icon, name):
                 getattr(icon, name)()

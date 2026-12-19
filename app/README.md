@@ -591,6 +591,19 @@ the item's label, creator (P170) and inception (P571), and a page without a crea
 not an artwork. The page is then a cited source of the normal Level 2/3 (with the AI after the opt-in, or the
 sources' sentences without it; no image is sent for the link itself), and the card says "Identified from your link".
 
+**Suggested works from viewers' links (1.16.0).** When a viewer's "Know the artwork?" link identifies an upload,
+the app writes the work to the server log once per link (per server process), as one ASCII line tagged
+`SUGGESTED_EXTRA_WORK` with JSON: `link` (the public page, rebuilt from the link's parts), `wikidata_id` (from the
+link, else from the sources lookup), `artist`, `title`, `date` (the link's year, else Wikidata's inception), `image_url`
+(the Commons file page of the item's image, P18, when Wikidata records one) and `in_index` (the index row's artwork ID
+when the work is already in the index). Nothing about the viewer or the upload is logged. To add them to the curated
+list, paste the log text (on Streamlit Cloud: "Manage app" → the log) into a file or stdin of
+`scripts/import_suggested_works.py`: it finds the tagged lines among the others, leaves out works already in the index,
+rows without a Wikidata ID, image URL, artist, title or year (each with its reason), and duplicates (the same QID
+twice in the paste or already in the list), and appends the rest to `scripts/extra_works.csv` after checking the
+result with `add_extra_works.read_list` (`--dry-run` only reports). Then run `scripts/add_extra_works.py` (which checks
+each row against Wikidata again), upload the index to Hugging Face and pin it in `CLOUD_INDEX`.
+
 **Reverse image search (optional, Google Cloud Vision; off).** Not used: no extra paid services (decided
 2026-12-18). The code stays and does nothing unless a key is configured; no key is configured. With `GOOGLE_VISION_API_KEY` set (`st.secrets` first, then
 the environment), an image the index did not confirm is first sent, after the same opt-in, to Cloud Vision's
