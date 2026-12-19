@@ -255,6 +255,19 @@ def viewer_link(url: str):
     return memo[url]
 
 
+def link_index_score(r: dict, art: dict) -> float | None:
+    """A viewer's link named a work that is in the index: the upload's similarity to that very work, else None."""
+    index = icon_index(APP_MODE)
+    pos = icon.index_position(index, art.get("artwork_id") or "")
+    g = r.get("embedding")
+    if pos is None or g is None:
+        return None
+    q = np.asarray(g, np.float32).reshape(-1)
+    if q.shape[0] != index.embeddings.shape[1]:
+        return None
+    return float(np.asarray(index.embeddings[pos], np.float32) @ (q / (np.linalg.norm(q) or 1.0)))
+
+
 def suggest_extra_work(art: dict) -> None:
     """A work the viewer's link identified, to the server log as SUGGESTED_EXTRA_WORK (icon.log_suggested_work; once
     per link per process): a candidate for scripts/extra_works.csv. Its Wikidata item from the link, else from the
@@ -569,6 +582,10 @@ def identify(data: bytes, r: dict, example) -> dict:
             out = icon.match(index, r.get("embedding"), ICON_THRESHOLD, ICON_MARGIN)
         if index is None:
             return out
+        if not out["recognised"] and out["score"] is not None:  # the server log: enough to reproduce a miss later
+            LOG.info("identification: not identified (%s) best=%.3f gap=%s top=%s", out["reason"], out["score"],
+                     f'{out["gap"]:.3f}' if out["gap"] is not None else "-",
+                     " ".join(f'{n["artwork_id"]}={n["score"]:.3f}' for n in out["neighbours"]))
         while len(memo) >= 8:  # the last few images only
             memo.pop(next(iter(memo)))
         memo[k] = out
@@ -1512,6 +1529,11 @@ def iconology(r, V, example, key, data=None, img=None):
         else:
             card = ui.status_card(tr("icon_not_recognised"), "", tr("icon_badge_none"), "none")
         l2 = card + (icon_ai_status(analysis, detail_too=False) if analysis is not None else "")
+        if ident.get("via") == "link" and ident["artwork"].get("artwork_id"):  # the link named a work in the index
+            sc = link_index_score(r, ident["artwork"])
+            n = f"{len(icon_index(APP_MODE) or ()):,}"
+            l2 += ui.caption(tr("icon_link_in_index", n=n, score=f"{sc:.3f}", t=f"{ICON_THRESHOLD:.2f}") if sc is not None
+                             else tr("icon_link_in_index_noscore", n=n))
         if known:
             body, seen = plain_html(segs2, docs, nums) if segs2 else ("", False)
             if body and ai and not analysis.template:

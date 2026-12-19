@@ -604,6 +604,16 @@ twice in the paste or already in the list), and appends the rest to `scripts/ext
 result with `add_extra_works.read_list` (`--dry-run` only reports). Then run `scripts/add_extra_works.py` (which checks
 each row against Wikidata again), upload the index to Hugging Face and pin it in `CLOUD_INDEX`.
 
+**Links to works already in the index (1.17.0).** A Wikipedia or Wikidata link now gets the index row when the index
+has the work: a curated work by its Wikidata QID, a WikiArt work by the item's WikiArt ID (P6002), as a WikiArt link
+already did by its slug. Its `SUGGESTED_EXTRA_WORK` line then has `in_index` set (1.16.0 logged `in_index=""` for a
+Wikidata link to the curated Manievich), its sources use the linked item directly, and Level 2 says "This work is
+already in the image index (117,713 works), but your image did not match it closely enough to be identified
+automatically: similarity 0.812, 0.95 needed." (zh-TW 「此作品已收錄於圖像索引……相似度 0.812，需要 0.95。」), the
+similarity being the upload's own to that work. An upload the index does not identify also writes its scores to the
+server log: `identification: not identified (threshold) best=0.874 gap=0.031 top=<artwork ID>=0.874 …` (the 3 most
+similar works; no image or file name), so a miss can be reproduced later.
+
 **Reverse image search (optional, Google Cloud Vision; off).** Not used: no extra paid services (decided
 2026-12-18). The code stays and does nothing unless a key is configured; no key is configured. With `GOOGLE_VISION_API_KEY` set (`st.secrets` first, then
 the environment), an image the index did not confirm is first sent, after the same opt-in, to Cloud Vision's

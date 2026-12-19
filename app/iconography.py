@@ -797,7 +797,10 @@ def gather_sources(art: dict, get=None) -> Sources:
         artist_qid = (_try(out.failed, "Wikidata", lambda: _from_wikidata(qid, get), None) or {}).get("link_artist_qid")
     elif art.get("artwork_id"):  # a work in the index: its WikiArt entry, and Wikidata by its WikiArt ID or title
         out = Sources([wikiart_source(art)])
-        qid, artist_qid = _try(out.failed, "Wikidata", lambda: wikidata_link(art, get), (None, None))
+        if art.get("link_qid"):  # named by the viewer's Wikipedia / Wikidata link: that item
+            qid, artist_qid = art["link_qid"], art.get("link_artist_qid")
+        else:
+            qid, artist_qid = _try(out.failed, "Wikidata", lambda: wikidata_link(art, get), (None, None))
         if not qid and "Wikidata" not in out.failed:  # WikiArt's title ("Sistine Chapel Ceiling Creation of Adam"):
             try:                                       # search by artist + cleaned title, same creator, same words
                 qid, aq = wikidata_search(art, get, strict=True)
@@ -2000,17 +2003,53 @@ def web_candidates(web: dict | None, index: "Index | None" = None, k: int = WEB_
     return out
 
 
+def _index_tables(index: "Index") -> tuple[dict, dict, dict]:
+    """(WikiArt slug "<artist>/<title>" -> row, curated Wikidata QID -> row, artwork ID -> row), built once per index
+    (one pass over its artwork IDs) and kept on it."""
+    tables = getattr(index, "_tables", None)
+    if tables is None:
+        by_slug, by_qid, by_id = {}, {}, {}
+        for i, aid in enumerate(index.artwork_ids()):
+            by_id.setdefault(aid, i)
+            a, t = slugs(aid)
+            if aid.startswith("Wikidata/") and _QID.fullmatch(t):  # a curated work (add_extra_works.py)
+                by_qid.setdefault(t, i)
+            else:
+                by_slug.setdefault(f"{a}/{t}", i)
+        tables = index._tables = (by_slug, by_qid, by_id)
+    return tables
+
+
 def index_row_by_slug(index: "Index", slug: str) -> dict | None:
     """The index row whose ArtEmis ID is "<Style>/<artist-slug>_<title-slug>" for this WikiArt slug, or None."""
-    table = getattr(index, "_by_slug", None)
-    if table is None:
-        table = {}
-        for i, aid in enumerate(index.artwork_ids()):
-            a, t = slugs(aid)
-            table.setdefault(f"{a}/{t}", i)
-        index._by_slug = table
-    i = table.get(slug)
+    i = _index_tables(index)[0].get(slug)
     return index.row(i) if i is not None else None
+
+
+def index_row_by_qid(index: "Index", qid: str | None) -> dict | None:
+    """The curated index row (source "wikidata") for this Wikidata item, or None."""
+    i = _index_tables(index)[1].get(qid or "")
+    return index.row(i) if i is not None else None
+
+
+def index_position(index: "Index | None", artwork_id: str) -> int | None:
+    """The row number of this artwork ID in the index (for its embedding), or None."""
+    return None if index is None else _index_tables(index)[2].get(artwork_id or "")
+
+
+def with_index_row(art: dict, index: "Index | None") -> dict:
+    """A work a viewer's Wikipedia or Wikidata link named, with its index row when the index has it: a curated work
+    by its QID, a WikiArt work by the item's WikiArt ID (P6002). The link's own names are kept (as for a WikiArt
+    link); art["artwork_id"] then says the work is in the index."""
+    if index is None:
+        return art
+    row = index_row_by_qid(index, art.get("link_qid")) or (
+        index_row_by_slug(index, art["wikiart_id"]) if art.get("wikiart_id") else None)
+    if not row:
+        return art
+    row = {k: v for k, v in row.items() if k != "score"}
+    return {**art, **row, **{k: art[k] for k in ("artist", "title") if art.get(k)},
+            "year": art.get("year") or row.get("year") or "", "verified": True}
 
 
 def found_page_source(art: dict) -> Source:
@@ -2157,8 +2196,11 @@ def _from_wikidata(qid: str, get) -> dict | None:
     title = _label(ent)
     if not (artist and title):
         return None
+    wikiart = [((c.get("mainsnak") or {}).get("datavalue") or {}).get("value")
+               for c in (ent.get("claims") or {}).get("P6002") or []]
+    wikiart = [w for w in wikiart if isinstance(w, str) and "/" in w]  # an artwork's ID: "<artist>/<title>"
     return {"title": title, "artist": artist, "year": _claim_year(ent), "link_qid": qid, "qid": qid,
-            "link_artist_qid": creators[0]}
+            "link_artist_qid": creators[0], **({"wikiart_id": wikiart[0]} if wikiart else {})}
 
 
 # ---------------------------------------------------------------- suggested works (the viewer's links -> the curated list)
@@ -2266,14 +2308,14 @@ def resolve_link(url: str, index: "Index | None" = None, get=None, get_text=None
             art.update(base, found_url=page, found_site=f"{lang}.wikipedia.org", verified=True,
                        page_title=d.get("title") or title.replace("_", " "),
                        page_text=(d.get("extract") or "")[:PAGE_TEXT_MAX])
-            return LinkResult(art)
+            return LinkResult(with_index_row(art, index))
         m = re.match(r"/(?:wiki|entity)/(Q[1-9]\d{0,11})/?$", u.path)  # wikidata.org
         art = _from_wikidata(m.group(1), get) if m else None
         if not art:
             return LinkResult(error="not_artwork")
         art.update(base, found_url=f"https://www.wikidata.org/wiki/{art['link_qid']}", found_site="wikidata.org",
                    verified=True, page_title=art["title"])
-        return LinkResult(art)
+        return LinkResult(with_index_row(art, index))
     except Exception as e:  # noqa: BLE001  network, HTTP or decoding error: logged with its type only
         LOG.warning("link: %s lookup failed (%s)", kind, type(e).__name__)
         return LinkResult(error="fetch")
