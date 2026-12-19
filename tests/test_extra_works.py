@@ -32,6 +32,7 @@ FILE = "Abraham Manievich. Self-Portrait.jpg"
 ROW = {"wikidata_id": QID, "image_url": "https://commons.wikimedia.org/wiki/File:Abraham_Manievich._Self-Portrait.jpg",
        "artist": "Abraham Manievich", "title": "Self-Portrait", "date": "1924"}
 PIN = ROOT / "tests" / "fixtures" / "manievich_self_portrait_pin474.jpg"
+USER_PIN = ROOT / "tests" / "fixtures" / "manievich_self_portrait_pinterest.jpg"  # the copy a viewer uploaded
 
 
 def entity(qid=QID, creator=CREATOR, year="1924", p18=FILE, label="Self-portrait"):
@@ -150,6 +151,23 @@ def test_getter_keeps_the_delay():
     assert g.get("https://x/a", {"q": "1 2"}) == b"https://x/a?q=1+2"
     g.get("https://x/b")
     assert slept == [1.0] and g.requests == 2
+
+
+# ---------------------------------------------------------------- the averaged embedding
+def test_small_copies_are_pinterest_sizes():
+    from PIL import Image
+    data = PIN.read_bytes()
+    out = extra.variants(data)
+    assert out[0] == data and len(out) == 1 + len(extra.PIN_WIDTHS)
+    sizes = [Image.open(io.BytesIO(b)).size for b in out[1:]]
+    assert sizes == [(236, 282), (474, 566)]  # aspect kept; an image no wider is only re-encoded
+    assert extra.VARIANTS == "avg-full-236-474q80"
+
+
+def test_averaged_is_the_normalised_mean():
+    m = extra.averaged(np.stack([unit(1), unit(0, 1), unit(1, 1)]))
+    assert np.isclose(np.linalg.norm(m), 1) and np.allclose(m, unit(1, 1))
+    assert np.allclose(extra.averaged(np.stack([unit(0, 0, 2)])), unit(0, 0, 1))
 
 
 # ---------------------------------------------------------------- the merge
@@ -292,6 +310,31 @@ def test_the_pinterest_copy_matches_the_curated_work_at_095():
     m = icon.match(idx, g, icon.DEFAULT_THRESHOLD, icon.DEFAULT_MARGIN, k=3)
     assert m["recognised"] and m["score"] >= 0.95 and m["gap"] >= icon.DEFAULT_MARGIN, (m["score"], m["gap"])
     assert icon.curated_qid(m["artwork"]) == QID and m["artwork"]["title"] == "Self-Portrait"
+
+
+def _score(img_bytes):
+    from PIL import Image
+    import inference as inf
+    eng = inf.load_engine(vision_only=True)
+    with Image.open(io.BytesIO(img_bytes)) as im:
+        g = inf.encode(eng, im.convert("RGB"))["g"][0].cpu().numpy()
+    return icon.match(icon.load_index(icon.INDEX_FILE), g, icon.DEFAULT_THRESHOLD, icon.DEFAULT_MARGIN, k=3)
+
+
+@needs_index
+@pytest.mark.parametrize("width, quality", [(236, 80), (236, 60)])  # 180 px from the pin: 0.943, below (README)
+def test_a_smaller_copy_made_from_the_pin_still_matches(width, quality):
+    """Copies made from the 474 px pin (not from the file the index averaged): Pinterest's 236 px grid size, also
+    with harder JPEG."""
+    m = _score(extra.small_copy(PIN.read_bytes(), width, quality))
+    assert m["recognised"] and m["score"] >= 0.95 and icon.curated_qid(m["artwork"]) == QID, (m["score"], m["gap"])
+
+
+@needs_index
+@pytest.mark.skipif(not USER_PIN.exists(), reason=f"{USER_PIN.name} (the viewer's own Pinterest copy) is not there")
+def test_the_viewers_own_pinterest_copy_matches():
+    m = _score(USER_PIN.read_bytes())
+    assert m["recognised"] and m["score"] >= 0.95 and icon.curated_qid(m["artwork"]) == QID, (m["score"], m["gap"])
 
 
 @pytest.fixture

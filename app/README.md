@@ -311,7 +311,8 @@ index. Each row is first checked against its Wikidata item: the item must record
 with the row's artist, the same inception year (P571) when it records one, and, for a Wikimedia Commons image, that
 file as its image (P18); a row that fails is reported and not added. The image (a Commons file page, Special:FilePath
 or upload.wikimedia.org URL, resolved through the Commons API and checked against Commons' SHA-1) is embedded with
-the same encoder as the index and added as source `wikidata`, artwork ID `Wikidata/<artist-slug>_<QID>` (so the
+the same encoder as the index, together with two small copies made from it (236 and 474 px wide, JPEG quality 80:
+the sizes Pinterest serves; 1.14.1), and the L2-normalised mean of the three embeddings is added as source `wikidata`, artwork ID `Wikidata/<artist-slug>_<QID>` (so the
 artist fallback still counts it) and the Wikidata item as its URL. No duplicates: the same QID is updated in place,
 and an image ≥ 0.95 similar to any index entry is skipped. Answers, images and embeddings are cached in
 `data/features/extra_works/` (the previous index is kept there once as `wikiart_index.pre_extra.npz`); requests are
@@ -319,16 +320,24 @@ and an image ≥ 0.95 similar to any index entry is skipped. Answers, images and
 「與館藏作品相符，已經 Wikidata 核對」), the note that it is not on WikiArt, and its Wikidata item (not a WikiArt page) as
 the source of Level 2. First row: Abraham Manievich, *Self-Portrait* (1924, charcoal, Q124151522, Commons
 "Abraham Manievich. Self-Portrait.jpg", public domain). The local index then has 117,713 works (80,031 ArtEmis,
-37,681 WikiArt only, 1 Wikidata), 170,994,433 bytes, SHA-256 `b79bdb2a40c63b8194d3ef47660e710ea754287fe8b46e9a00872833b295f231`.
-Best score (identified at ≥ 0.95 with gap ≥ 0.02; Pinterest-size copies made from the Commons file, JPEG quality 80):
+37,681 WikiArt only, 1 Wikidata), 170,994,423 bytes, SHA-256 `9f3c0a6acbeba45049ca5906a29af5abf56da534179580d9399d359ad46856e5`.
+Best score (identified at ≥ 0.95 with gap ≥ 0.02; copies made from the Commons file unless noted). "Averaged" copies
+are made exactly as the index's small copies; the others are made differently, so they test what the average learnt:
 
-| image | before | after |
-| --- | ---: | ---: |
-| Commons file (1024 px) | 0.788 no | **0.998** yes |
-| 736 px wide | 0.782 no | **0.984** yes |
-| 474 px wide (a pin; `tests/fixtures/manievich_self_portrait_pin474.jpg`) | 0.803 no | **0.987** yes |
-| 474 px, 5 % cropped off each side, quality 75 | 0.786 no | **0.958** yes |
-| 236 px wide (a grid thumbnail) | 0.781 no | 0.948 no (gap 0.166) |
+| image | before | full-size only (1.14.0) | averaged (1.14.1) |
+| --- | ---: | ---: | ---: |
+| Commons file (1024 px) | 0.788 no | 0.998 yes | **0.988** yes |
+| 474 px, quality 80 (averaged; `tests/fixtures/manievich_self_portrait_pin474.jpg`) | 0.803 no | 0.987 yes | **0.993** yes |
+| 236 px, quality 80 (averaged) | 0.781 no | 0.948 no | **0.980** yes |
+| 736 px, quality 80 | 0.782 no | 0.984 yes | **0.978** yes |
+| 300 px, quality 70 | | | **0.978** yes |
+| 236 px, quality 60 | | | **0.960** yes |
+| 236 px, 3 % cropped off each side, quality 75 | | | **0.968** yes |
+| 474 px, 5 % cropped off each side, quality 75 | 0.786 no | 0.958 yes | **0.959** yes |
+| 180 px, quality 75 | | | **0.953** yes |
+| 180 px made from the 474 px pin, quality 75 | | | 0.943 no (gap 0.158) |
+
+The gap to the next work stays ≥ 0.16 throughout. A curated work is averaged; WikiArt and ArtEmis works are not.
 
 Streamlit Cloud gets the work only once this index is uploaded to the dataset and `CLOUD_INDEX` is re-pinned.
 

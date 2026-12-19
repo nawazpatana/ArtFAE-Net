@@ -9,7 +9,9 @@ For each row:
      Special:FilePath link or an upload.wikimedia.org URL is resolved through the Commons API and checked against
      the SHA-1 Commons gives; any other URL is downloaded as it is
   3. embedded with the same encoder as the index (CLIP ViT-L/14@336 projected global embedding,
-     build_wikiart_full_index.Encoder), L2-normalised, float16
+     build_wikiart_full_index.Encoder): the full-size image and two small copies (236 and 474 px wide, JPEG
+     quality 80, the sizes Pinterest serves), and the L2-normalised mean of the three is stored (float16), so
+     a small re-shared copy still reaches the match threshold
   4. merged into the index without duplicates, as source "wikidata" with artwork_id
      "Wikidata/<artist-slug>_<QID>" (the artist slug keeps the artist fallback working) and the Wikidata item as
      its URL:
@@ -53,6 +55,37 @@ SOURCE = "wikidata"
 COMMONS_API = "https://commons.wikimedia.org/w/api.php"
 FIELDS = icon.FULL_FIELDS
 _QID = re.compile(r"Q[1-9]\d*")
+# A curated work is often uploaded as a small re-shared copy (Pinterest serves pins 236 and 474 px wide), and a
+# drawing loses most at that size: its index embedding is the mean of the full-size image's and these copies'.
+PIN_WIDTHS, PIN_QUALITY = (236, 474), 80
+VARIANTS = "avg-full-" + "-".join(map(str, PIN_WIDTHS)) + f"q{PIN_QUALITY}"  # in the embedding cache key
+
+
+def small_copy(data: bytes, width: int, quality: int = PIN_QUALITY) -> bytes:
+    """The image resized to `width` px wide (aspect kept, Lanczos) and saved as JPEG, as an image site serves it.
+    An image no wider than `width` is only re-encoded."""
+    import io
+    from PIL import Image, ImageOps
+    with Image.open(io.BytesIO(data)) as im:
+        im = ImageOps.exif_transpose(im).convert("RGB")
+        if im.width > width:
+            im = im.resize((width, max(1, round(im.height * width / im.width))), Image.LANCZOS)
+        b = io.BytesIO()
+        im.save(b, "JPEG", quality=quality)
+        return b.getvalue()
+
+
+def variants(data: bytes) -> list[bytes]:
+    """What is embedded for one curated image: the file itself, then its PIN_WIDTHS copies."""
+    return [data] + [small_copy(data, w) for w in PIN_WIDTHS]
+
+
+def averaged(embs: np.ndarray) -> np.ndarray:
+    """The L2-normalised mean of L2-normalised embeddings (n, d) -> (d,) float32."""
+    e = np.asarray(embs, np.float32)
+    e = e / np.linalg.norm(e, axis=1, keepdims=True)
+    m = e.mean(axis=0)
+    return m / np.linalg.norm(m)
 
 
 def read_list(path: Path) -> list[dict]:
@@ -248,14 +281,19 @@ def main():
     if emb_f.exists():
         with np.load(emb_f, allow_pickle=False) as z:
             done = {(q, s): e for q, s, e in zip(z["qids"].tolist(), z["sha"].tolist(), z["emb"])}
-    keys = [(w["wikidata_id"], hashlib.sha256(p.read_bytes()).hexdigest()) for w, p in zip(ok, imgs)]
+    keys = [(w["wikidata_id"], f"{hashlib.sha256(p.read_bytes()).hexdigest()}:{VARIANTS}") for w, p in zip(ok, imgs)]
     todo = [k for k, key in enumerate(keys) if key not in done]
     if todo:
         from build_wikiart_full_index import Encoder
         from build_wikiart_index import clip_id
-        em, enc_ok = Encoder(clip_id(), 32, 4)([str(imgs[k]) for k in todo])
-        for j, t in enumerate(enc_ok):
-            done[keys[todo[t]]] = em[j]
+        srcs = [v for k in todo for v in variants(imgs[k].read_bytes())]  # full size, then the small copies
+        em, enc_ok = Encoder(clip_id(), 32, 4)(srcs)
+        got = dict(zip(enc_ok, em))
+        n = 1 + len(PIN_WIDTHS)
+        for t, k in enumerate(todo):
+            vs = [got[i] for i in range(t * n, (t + 1) * n) if i in got]
+            if len(vs) == n:  # all readable
+                done[keys[k]] = averaged(np.stack(vs))
         tmp = emb_f.with_suffix(".tmp.npz")
         np.savez(tmp, qids=np.array([k[0] for k in done]), sha=np.array([k[1] for k in done]),
                  emb=np.stack(list(done.values())))
